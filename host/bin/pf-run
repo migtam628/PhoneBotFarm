@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# pf-run: run an automation script with the lab's Python environment (guide 10.1).
+#   pf-run              runs ~/pf/run_all.py (the example job)
+#   pf-run myjob.py     runs your own script from ~/pf
+set -euo pipefail
+# shellcheck source=host/lib/pf-lib.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/pf-lib.sh"
+
+case "${1:-}" in -h|--help) echo "Usage: pf-run [SCRIPT.py] [ARGS...]   Default script: $PF_DIR/run_all.py"; exit 0;; esac
+PY=$PF_DIR/venv/bin/python
+[ -x "$PY" ] || pf_die "No Python environment at $PF_DIR/venv. Run the installer first."
+script=${1:-run_all.py}; [ $# -gt 0 ] && shift
+cd "$PF_DIR"
+exec "$PY" "$script" "$@"
