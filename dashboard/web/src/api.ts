@@ -340,3 +340,40 @@ export interface TestsData {
   runs: TestRunRow[];
   running: boolean;
 }
+
+export type ScheduleKind = "tests" | "job";
+
+export interface ScheduleLast {
+  /** The day and time slot it ran for, e.g. "2026-12-04 02:00", or "now …" for Run now. */
+  key: string;
+  at: number;
+  status: "starting" | "error" | RunStatus;
+  message: string;
+  run_id?: string | null;
+  job_id?: string | null;
+}
+
+export interface Schedule {
+  id: string;
+  name: string;
+  kind: ScheduleKind;
+  /** 0 = Monday … 6 = Sunday */
+  days: number[];
+  /** "HH:MM", 24-hour, in tz */
+  time: string;
+  tz: string;
+  enabled: boolean;
+  /** Empty: every phone that's ready and free at the time. */
+  serials: string[];
+  flows: string[];
+  tags: string;
+  env: Record<string, string>;
+  update_apps: boolean;
+  video: boolean;
+  logcat: boolean;
+  script: string;
+  created: number;
+  last: ScheduleLast | null;
+  when: string;
+  next: number | null;
+}

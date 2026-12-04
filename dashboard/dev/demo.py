@@ -198,7 +198,8 @@ def build_lab(root: Path) -> dict[str, str]:
     conf.write_text(f'PF_USER="labuser"\nPF_DIR="{pf}"\nPF_EXPECTED="10"\nPF_TEMP_WARN="40"\nPF_TEMP_UNPLUG="45"\n'
                     'ALERT_URL="https://ntfy.sh/mt-lab-alerts"\n')
     seed_apps(state, fake)
-    maestro = seed_tests(state, pf, fake)
+    maestro, nightly = seed_tests(state, pf, fake)
+    seed_schedules(state, nightly, history[1])
     # No automatic app checks: the example repo is made up and the demo stays offline.
     return {"FAKE": str(fake), "ADB": str(adb), "PF_CONF": str(conf), "PF_STATE_DIR": str(state),
             "PF_APPS_TICK": "0", "PF_MAESTRO": str(maestro)}
@@ -263,7 +264,7 @@ FLOWS = {
 }
 
 
-def seed_tests(state: Path, pf: Path, fake: Path) -> Path:
+def seed_tests(state: Path, pf: Path, fake: Path) -> tuple[Path, str]:
     """Three flows for the technician app, the fake Maestro (PF-07 fails "Close out a job",
     as on a real phone with a broken build), and two earlier runs: last night's and this morning's."""
     maestro = fake / "maestro"
@@ -279,7 +280,8 @@ def seed_tests(state: Path, pf: Path, fake: Path) -> Path:
     now = time.time()
     serials = [s for s, *_ in LAB if s not in MISSING]
     labels = {s: f"PF-{i + 1:02d}" for i, (s, *_r) in enumerate(LAB)}
-    for mins, trigger, files, fail in [(8 * 60 + 40, "nightly", ["open_job.yaml", "close_out.yaml"], True),
+    nightly = ""
+    for mins, trigger, files, fail in [(8 * 60 + 40, "Nightly", ["open_job.yaml", "close_out.yaml"], True),
                                        (95, "manual", list(FLOWS), False)]:
         started = now - mins * 60
         run_id = time.strftime("%Y%m%d-%H%M%S-", time.localtime(started)) + ("a1f3" if fail else "07c2")
@@ -321,17 +323,39 @@ def seed_tests(state: Path, pf: Path, fake: Path) -> Path:
         total = len(names) * len(phones)
         failed = 1 if fail else 0
         run = {"id": run_id, "status": "failed" if fail else "passed", "started": started, "ended": started + 140,
-               "trigger": trigger, "flows": files, "tags": "nightly" if fail else "", "env_keys": [] if fail else ["TEST_EMAIL"],
+               "trigger": trigger, "flows": files, "tags": "nightly" if fail else "", "env_keys": ["TEST_EMAIL"],
                "app_ids": ["com.mttech.tech"], "options": {"update_apps": True, "video": True, "logcat": True},
                "summary": {"flows": total, "passed": total - failed, "failed": failed,
                            "failures": {"Close out a job": [labels[bad]]} if fail else {}, "errors": 0},
                "tested": "2.4.0 (240), 2.4.0-debug (240)" if fail else "2.3.1 (231), 2.4.0 (240)",
                "phones": phones}
-        run["message"] = (f"UI tests (nightly): 1 of {total} flows failed on {len(phones)} phones on {run['tested']}: "
+        if fail:
+            nightly = run_id
+        run["message"] = (f"UI tests (Nightly): 1 of {total} flows failed on {len(phones)} phones on {run['tested']}: "
                           f"Close out a job on {labels[bad]}." if fail else
                           f"UI tests passed: {total} flows on {len(phones)} phones on {run['tested']}.")
         (state / "tests" / run_id / "run.json").write_text(json.dumps(run, indent=1))
-    return maestro
+    return maestro, nightly
+
+
+def seed_schedules(state: Path, nightly_run: str, smoke_job: dict) -> None:
+    """The nightly UI tests (last night's run is the failed one) and a weekday-morning smoke test job."""
+    run = json.loads((state / "tests" / nightly_run / "run.json").read_text())
+    common = {"enabled": True, "serials": [], "flows": [], "tags": "", "env": {}, "update_apps": True, "video": True,
+              "logcat": True, "script": "", "tz": "America/New_York", "created": run["started"] - 7 * 86400}
+    items = [common | {"id": "5e1f0a92", "name": "Nightly", "kind": "tests", "days": [0, 1, 2, 3, 4, 5, 6], "time": "02:00",
+                       "tags": "nightly", "env": {"TEST_EMAIL": "qa@mttech.test"},
+                       "last": {"key": time.strftime("%Y-%m-%d 02:00", time.localtime(run["started"])), "at": run["started"],
+                                "status": "running", "message": "", "run_id": nightly_run, "job_id": None}},
+             common | {"id": "b3c0d417", "name": "Morning smoke test", "kind": "job", "days": [0, 1, 2, 3, 4], "time": "07:30",
+                       "script": "smoke_test.py", "serials": smoke_job["serials"],
+                       "last": {"key": time.strftime("%Y-%m-%d 07:30", time.localtime(smoke_job["started"])),
+                                "at": smoke_job["started"], "status": "passed", "job_id": smoke_job["id"], "run_id": None,
+                                "message": f"Morning smoke test: smoke_test.py finished on {len(smoke_job['serials'])} phones in "
+                                           f"{int(smoke_job['ended'] - smoke_job['started'])} s."}}]
+    path = state / "schedules.json"
+    path.write_text(json.dumps({"schedules": items}, indent=1))
+    path.chmod(0o600)
 
 
 def simulate_host() -> None:

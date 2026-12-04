@@ -104,8 +104,8 @@ The installer sets up a web control panel on the host, so after the install you 
 | **Phones** | Every phone with a live picture, battery, temperature, state and hub port, and a sentence at the top that says what needs attention. Select phones to wake them, send them Home, apply the lab settings, reboot them or start a job. Rename a phone, map the hub ports step by step, and install an APK on many phones at once |
 | **Screen** | Control one phone: click to tap, drag to swipe, type text, and press Home, Back, Recents, Power and the volume keys |
 | **Apps** | Keep your own apps on every phone. Point each app at its GitHub releases or a download link, or upload APKs. New builds install by themselves on every phone that's ready and not running a job, and the page shows which version each phone has and why an install failed |
-| **Tests** | Run your Maestro UI tests on the phones you pick, all at once. Each phone gets the newest build of your app first, its screen is recorded and its log saved, and the results show which flow failed on which phone, with the screenshot, video and logs |
-| **Jobs** | Run `run_all.py` or any script you upload on the phones you pick, watch the log live, stop it (along with anything it started), and see past runs. A phone runs one job at a time. A script that doesn't read `PF_SERIALS` runs on every phone, and the page says so |
+| **Tests** | Run your Maestro UI tests on the phones you pick, all at once, now or on a schedule (every night at 2 AM, say). Each phone gets the newest build of your app first, its screen is recorded and its log saved, and the results show which flow failed on which phone, with the screenshot, video and logs |
+| **Jobs** | Run `run_all.py` or any script you upload on the phones you pick, watch the log live, stop it (along with anything it started), and see past runs. Schedule a script to run by itself on set days and times. A phone runs one job at a time. A script that doesn't read `PF_SERIALS` runs on every phone, and the page says so |
 | **Health** | Battery temperature and level charts for the last 6 hours, 24 hours or 7 days, with the warn and unplug lines, plus the alert history |
 | **Host** | The mini PC's address, Tailscale, load, memory, disk and services. Restart adb or STF, or reboot the host. If the hub is on a TP-Link Kasa EP25 smart plug, see its power draw and power-cycle the hub |
 | **Settings** | Phone count, temperature limits and alert webhook (written to `/etc/phonebotfarm.conf`), the smart plug, and the password |
@@ -145,17 +145,27 @@ Pick the flows (or a tag such as `smoke`) and the phones, then press **Run**. Fo
 
 While a phone is in a run, jobs and app installs wait for it. Values your flows read as `${NAME}` (a test account's email, say) go under **Variables for the flows**; they're used for that run only and never saved. If you set an alert webhook in Settings, a run that fails sends a summary, such as `Phone farm: UI tests: 1 of 27 flows failed on 9 phones on 2.4.0 (240): Close out a job on PF-07.` Results are kept for the last 50 runs in `/var/lib/phonebotfarm/tests`.
 
+### Running tests and jobs on a schedule
+
+Both the **Tests** and **Jobs** pages have a **Schedules** panel. Press **Add schedule**, name it, and pick the days, the time and the time zone (your browser's, to start with). A test schedule runs the flows you pick (none picked means every flow in the folder at the time, so new flows are included), with the same options as a run you start by hand. A job schedule runs one script.
+
+- **Phones.** Pick some, or none for every phone that's ready and free when it starts. Phones that are busy or offline at that moment are left out, not waited for. If none of its phones are free, the schedule doesn't run and says so.
+- **Alerts.** If you set an alert webhook in Settings, a scheduled run always reports how it ended, passed or not, such as `Phone farm: UI tests (Nightly) passed: 27 flows on 9 phones on 2.4.0 (240).` or `Phone farm: Morning check: smoke_test.py failed on 2 phones (exit code 1) after 3 s. The log is on the Jobs page.`
+- **Missed runs.** The dashboard checks every 20 seconds. If it was off or restarting at the scheduled time, it still starts the run up to 15 minutes late; after that it skips that day rather than running at an odd hour.
+- **Run now** starts a schedule straight away with its own settings, which is a quick way to check one. **Turn off** pauses it and keeps its settings.
+- **Variables.** Unlike a run started by hand, a test schedule saves its variables, in `/var/lib/phonebotfarm/schedules.json`, readable only by the lab user. Use a test account, not a real one.
+
 **Signing in.** There's one password. The installer asks for it, takes `--dashboard-password` (or `PF_DASHBOARD_PASSWORD`), or makes a random one and prints it at the end. Run `sudo pf-dashboard-passwd` on the host to change it. Sessions last 12 hours, and after five wrong passwords in five minutes, that device has to wait a few minutes before trying again.
 
 **Keep it private.** Open it on your LAN or over Tailscale (`http://pf-host:8080` from any device on your tailnet). Never port-forward it on the router: anyone who gets in can control the phones and reboot the host.
 
 **What it can do as root.** Only two things, through `/etc/sudoers.d/phonebotfarm-dashboard`: restart the adb service and reboot the host. Everything else runs as the lab user. The Settings page can edit `/etc/phonebotfarm.conf`, so the `pf-*` commands read that file as plain `KEY=value` lines and never run it as a script.
 
-Its private data (password hash, session key, smart plug login, GitHub token, job logs, app builds, test results) is in `/var/lib/phonebotfarm`, readable only by the lab user.
+Its private data (password hash, session key, smart plug login, GitHub token, job logs, app builds, test results, schedules) is in `/var/lib/phonebotfarm`, readable only by the lab user.
 
 ### Trying it or changing it
 
-To see the dashboard without phones, run the demo. It fakes 10 phones, 24 hours of health readings, jobs, two apps, UI test flows with two past runs (and a fake Maestro, so **Run** works), and a smart plug:
+To see the dashboard without phones, run the demo. It fakes 10 phones, 24 hours of health readings, jobs, two apps, UI test flows with two past runs (and a fake Maestro, so **Run** works), a nightly test schedule and a morning job schedule, and a smart plug:
 
 ```bash
 cd dashboard/server
