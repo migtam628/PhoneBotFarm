@@ -4,7 +4,8 @@
 # Sets up the Ubuntu 24.04 host for the 10-phone test lab in one go
 # (Phone Farm Setup Guide sections 6, 7.2, 8, 9 and 12):
 #   adb from Google, USB autosuspend off, Python automation env, pf-* commands,
-#   adb + health-check services, Tailscale, Docker and the STF web dashboard.
+#   adb + health-check services, the PhoneBotFarm dashboard (port 8080),
+#   Tailscale, Docker and the STF device lab.
 #
 # Run it on the host as your normal user (it asks for sudo when needed):
 #   curl -fsSL https://raw.githubusercontent.com/migtam628/PhoneBotFarm/main/install.sh | bash
@@ -23,10 +24,11 @@ PT_URL="https://dl.google.com/android/repository/platform-tools-latest-linux.zip
 CONF="/etc/phonebotfarm.conf"
 LOG="/tmp/phonebotfarm-install.log"
 
-DO_UPGRADE=1 DO_TAILSCALE=1 DO_STF=1 ASSUME_YES=0 DRY_RUN=0 REBOOT=ask
+DO_UPGRADE=1 DO_TAILSCALE=1 DO_STF=1 DO_DASHBOARD=1 ASSUME_YES=0 DRY_RUN=0 REBOOT=ask
+DASH_PORT=8080 DASH_PASSWORD=${PF_DASHBOARD_PASSWORD:-} DASH_GENERATED="" STATE_DIR=/var/lib/phonebotfarm
 PF_USER="" STF_IP="" NEW_HOSTNAME="" ALERT_URL_ARG="" EXPECTED=10
 TS_AUTHKEY=${TS_AUTHKEY:-}
-STEP=0 TOTAL=9 NEED_REBOOT=0 NEED_RELOGIN=0
+STEP=0 TOTAL=10 NEED_REBOOT=0 NEED_RELOGIN=0
 WARNINGS=()
 
 usage() {
@@ -41,7 +43,10 @@ Usage: install.sh [options]
   --alert-url URL      webhook for health alerts (n8n, a Telegram relay, ...)
   --tailscale-authkey K  join Tailscale without the browser login (or set TS_AUTHKEY)
   --hostname NAME      rename this host (the guide uses pf-host)
-  --no-stf             skip Docker and the STF dashboard
+  --no-stf             skip Docker and the STF device lab
+  --no-dashboard       skip the PhoneBotFarm dashboard
+  --dashboard-port N   port for the dashboard (default 8080)
+  --dashboard-password PW  set the dashboard password without asking (or set PF_DASHBOARD_PASSWORD)
   --no-tailscale       skip Tailscale
   --no-upgrade         skip "apt upgrade" (still installs what's needed)
   --reboot / --no-reboot  reboot at the end without asking / don't reboot
@@ -118,6 +123,9 @@ parse_args() {
       --tailscale-authkey) TS_AUTHKEY=$2; shift 2 ;;
       --hostname) NEW_HOSTNAME=$2; shift 2 ;;
       --no-stf) DO_STF=0; shift ;;
+      --no-dashboard) DO_DASHBOARD=0; shift ;;
+      --dashboard-port) DASH_PORT=$2; shift 2 ;;
+      --dashboard-password) DASH_PASSWORD=$2; shift 2 ;;
       --no-tailscale) DO_TAILSCALE=0; shift ;;
       --no-upgrade) DO_UPGRADE=0; shift ;;
       --reboot) REBOOT=yes; shift ;;
@@ -129,6 +137,8 @@ parse_args() {
     esac
   done
   [[ "$EXPECTED" =~ ^[0-9]+$ ]] || die "--phones needs a number."
+  [[ "$DASH_PORT" =~ ^[0-9]+$ ]] && [ "$DASH_PORT" -ge 1 ] && [ "$DASH_PORT" -le 65535 ] || die "--dashboard-port needs a port number."
+  [ -z "$DASH_PASSWORD" ] || [ ${#DASH_PASSWORD} -ge 8 ] || die "The dashboard password needs at least 8 characters."
 }
 
 preflight() {
@@ -165,7 +175,7 @@ preflight() {
   info "Lab user:  $PF_USER ($PF_DIR)"
   info "Phones:    $EXPECTED"
   info "Host:      $(hostname) · ${PRETTY_NAME:-Linux} · $ARCH"
-  info "Includes:  adb, USB fixes, Python env, pf-* commands, health checks$([ "$DO_TAILSCALE" = 1 ] && echo ', Tailscale')$([ "$DO_STF" = 1 ] && echo ', Docker + STF dashboard')"
+  info "Includes:  adb, USB fixes, Python env, pf-* commands, health checks$([ "$DO_DASHBOARD" = 1 ] && echo ", dashboard on port $DASH_PORT")$([ "$DO_TAILSCALE" = 1 ] && echo ', Tailscale')$([ "$DO_STF" = 1 ] && echo ', Docker + STF')"
   [ "$DRY_RUN" = 1 ] && info "Dry run: nothing will be changed."
   ask "Continue?" y || { echo "Cancelled."; exit 0; }
 }
@@ -188,8 +198,12 @@ step_source() {
   if [ -n "$here" ] && [ -x "$here/host/bin/pf-status" ]; then
     if [ "$here" != "$INSTALL_DIR" ]; then
       root mkdir -p "$INSTALL_DIR"
-      root rm -rf "$INSTALL_DIR/host" "$INSTALL_DIR/mac"
+      root rm -rf "$INSTALL_DIR/host" "$INSTALL_DIR/mac" "$INSTALL_DIR/dashboard/server" "$INSTALL_DIR/dashboard/web"
       root cp -a "$here/host" "$here/mac" "$here/install.sh" "$INSTALL_DIR/"
+      # The dashboard: the Python server and the pre-built web UI (no Node needed on the host).
+      root mkdir -p "$INSTALL_DIR/dashboard/web"
+      root cp -a "$here/dashboard/server" "$INSTALL_DIR/dashboard/"
+      root cp -a "$here/dashboard/web/dist" "$INSTALL_DIR/dashboard/web/"
     fi
     SRC_DIR=$here
     ok "Using the tools from $here"
@@ -280,7 +294,7 @@ step_commands() {
   step "pf-* commands, settings and services"
   local f
   for f in "$SRC_DIR"/host/bin/pf-*; do f=$(basename "$f"); root ln -sf "$INSTALL_DIR/host/bin/$f" "/usr/local/bin/$f"; done
-  ok "Commands: pf-status, pf-map, pf-configure, pf-health, pf-run, pf-reboot-all"
+  ok "Commands: pf-status, pf-map, pf-configure, pf-health, pf-run, pf-reboot-all, pf-dashboard-passwd"
 
   if [ -f "$CONF" ]; then
     ok "Kept your settings in $CONF"
@@ -348,6 +362,101 @@ EOF
   ok "adb starts at boot; health check runs every 10 minutes (log: $PF_DIR/health.csv)"
 }
 
+# Run the dashboard's password tool as the lab user (it owns the password file).
+dash_auth() {
+  local py="$INSTALL_DIR/dashboard/venv/bin/python"
+  if [ "$(id -un)" = "$PF_USER" ]; then env PF_STATE_DIR="$STATE_DIR" PYTHONPATH="$INSTALL_DIR/dashboard/server" "$py" -m app.auth "$@"
+  else sudo -u "$PF_USER" -H env PF_STATE_DIR="$STATE_DIR" PYTHONPATH="$INSTALL_DIR/dashboard/server" "$py" -m app.auth "$@"; fi
+}
+
+step_dashboard() {
+  step "PhoneBotFarm dashboard (control the lab from a browser)"
+  if [ "$DO_DASHBOARD" != 1 ]; then info "Skipped (--no-dashboard)"; return; fi
+  local app="$INSTALL_DIR/dashboard" venv="$INSTALL_DIR/dashboard/venv" pw="" pw2="" sc
+  [ -f "$app/server/requirements.txt" ] || [ "$DRY_RUN" = 1 ] || die "The dashboard files are missing from $app."
+  [ -x "$venv/bin/python" ] || root python3 -m venv "$venv"
+  quiet "${SUDO[@]}" "$venv/bin/pip" install -q -U pip
+  quiet "${SUDO[@]}" "$venv/bin/pip" install -q -r "$app/server/requirements.txt"
+  ok "Python packages for the dashboard in $venv"
+
+  # Private state (password hash, sessions, job logs) belongs to the lab user only.
+  root mkdir -p "$STATE_DIR"
+  root chown "$PF_USER:" "$STATE_DIR"
+  root chmod 700 "$STATE_DIR"
+  # The Settings page saves lab settings, so the lab user may edit the conf.
+  # (The pf-* commands read it as plain data and never run it.)
+  root chown "root:$(id -gn "$PF_USER")" "$CONF"
+  root chmod 664 "$CONF"
+  ok "Private data in $STATE_DIR; the Settings page can edit $CONF"
+
+  # Only these two commands may run as root from the dashboard, without a password.
+  sc=$(command -v systemctl || echo /usr/bin/systemctl)
+  if [ "$DRY_RUN" = 1 ]; then run write /etc/sudoers.d/phonebotfarm-dashboard
+  else
+    printf '# PhoneBotFarm dashboard: restart adb and reboot the host from the Host page.\n%s ALL=(root) NOPASSWD: %s restart adb, %s reboot\n' "$PF_USER" "$sc" "$sc" > "/tmp/pf-sudoers.$$"
+    if "${SUDO[@]}" visudo -cqf "/tmp/pf-sudoers.$$"; then
+      write_file /etc/sudoers.d/phonebotfarm-dashboard 440 root:root < "/tmp/pf-sudoers.$$"
+      ok "The dashboard may restart adb and reboot the host (nothing else as root)"
+    else
+      warn "Couldn't add the sudo rule, so Restart adb and Reboot host won't work from the dashboard."
+    fi
+    rm -f "/tmp/pf-sudoers.$$"
+  fi
+
+  if [ "$DRY_RUN" = 1 ]; then run set the dashboard password
+  elif dash_auth has-password; then
+    if [ -n "$DASH_PASSWORD" ]; then printf '%s\n' "$DASH_PASSWORD" | dash_auth set-password >/dev/null; ok "Dashboard password changed"
+    else ok "Kept your dashboard password (reset it with: sudo pf-dashboard-passwd)"; fi
+  else
+    if [ -n "$DASH_PASSWORD" ]; then pw=$DASH_PASSWORD
+    elif has_tty && [ "$ASSUME_YES" != 1 ]; then
+      while :; do
+        read -r -s -p "      Choose a dashboard password (8+ characters): " pw </dev/tty; echo
+        read -r -s -p "      Type it again: " pw2 </dev/tty; echo
+        if [ ${#pw} -lt 8 ]; then info "Too short, try again."
+        elif [ "$pw" != "$pw2" ]; then info "They don't match, try again."
+        else break; fi
+      done
+    else
+      pw=$(python3 -c 'import secrets; print(secrets.token_urlsafe(12))')
+      DASH_GENERATED=$pw
+    fi
+    printf '%s\n' "$pw" | dash_auth set-password >/dev/null
+    ok "Dashboard password set${DASH_GENERATED:+ (a random one, shown at the end)}"
+  fi
+
+  DASH_URL="http://$(lan_ip):$DASH_PORT"
+  if [ "$HAS_SYSTEMD" != 1 ]; then
+    warn "systemd isn't running here, so the dashboard won't start by itself. Start it with: cd $app/server && PF_STATE_DIR=$STATE_DIR $venv/bin/uvicorn app.main:app --host 0.0.0.0 --port $DASH_PORT"
+    return
+  fi
+  write_file /etc/systemd/system/pf-dashboard.service 644 root:root <<UNIT
+[Unit]
+Description=PhoneBotFarm dashboard (web control panel)
+After=network-online.target adb.service
+Wants=network-online.target
+
+[Service]
+User=$PF_USER
+WorkingDirectory=$app/server
+Environment=PF_CONF=$CONF
+Environment=PF_STATE_DIR=$STATE_DIR
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=$venv/bin/uvicorn app.main:app --host 0.0.0.0 --port $DASH_PORT --no-server-header --log-level warning
+Restart=on-failure
+RestartSec=3
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  root systemctl daemon-reload
+  root systemctl enable -q pf-dashboard.service
+  root systemctl restart pf-dashboard.service
+  ok "Dashboard running on port $DASH_PORT; it starts at boot"
+  info "Open it on your LAN or over Tailscale only. Never port-forward it."
+}
+
 step_tailscale() {
   step "Tailscale (remote access without opening ports)"
   if [ "$DO_TAILSCALE" != 1 ]; then info "Skipped (--no-tailscale)"; return; fi
@@ -364,7 +473,7 @@ step_tailscale() {
 }
 
 step_stf() {
-  step "Docker and the STF web dashboard"
+  step "Docker and STF (optional device lab web UI)"
   if [ "$DO_STF" != 1 ]; then info "Skipped (--no-stf)"; return; fi
   if have docker; then ok "Docker already installed"
   elif [ "$DRY_RUN" = 1 ]; then run "curl -fsSL https://get.docker.com | sh"
@@ -411,6 +520,11 @@ step_check() {
     systemctl is-active -q pf-health.timer && ok "Health check timer on" || warn "Health check timer is off"
   fi
   "$PF_DIR/venv/bin/python" -c 'import uiautomator2' 2>/dev/null && ok "Python automation env works" || warn "Python env problem: $PF_DIR/venv"
+  if [ "$DO_DASHBOARD" = 1 ] && [ "$HAS_SYSTEMD" = 1 ]; then
+    for _ in 1 2 3 4 5 6 7 8 9 10; do curl -fsS -m 2 "http://127.0.0.1:$DASH_PORT/api/session" >/dev/null 2>&1 && break; sleep 1; done
+    if curl -fsS -m 2 "http://127.0.0.1:$DASH_PORT/api/session" >/dev/null 2>&1; then ok "Dashboard answers on port $DASH_PORT"
+    else warn "The dashboard isn't answering. See: sudo journalctl -u pf-dashboard -n 50"; fi
+  fi
   n=$( { /usr/local/bin/adb devices 2>/dev/null || true; } | awk 'NR > 1 && $2 == "device"' | wc -l)
   info "Phones connected and authorized right now: $n of $EXPECTED"
 }
@@ -429,7 +543,13 @@ ${B}Next steps${N}
   4. pf-configure   apply animations off, dark mode, 2-minute timeout to all
   5. pf-status      every phone should say "device"
 EOF
-  [ -n "${STF_URL:-}" ] && echo "  Dashboard:     ${STF_URL}"
+  if [ -n "${DASH_URL:-}" ]; then
+    echo "  ${B}Dashboard:${N}     $DASH_URL"
+    local ts_ip; ts_ip=$( { tailscale ip -4 2>/dev/null || true; } | head -1)
+    [ -n "$ts_ip" ] && echo "                 http://$ts_ip:$DASH_PORT  (over Tailscale)"
+    [ -n "$DASH_GENERATED" ] && echo "  ${B}Password:${N}      $DASH_GENERATED   (change it on the Settings page or with: sudo pf-dashboard-passwd)"
+  fi
+  [ -n "${STF_URL:-}" ] && echo "  STF:           ${STF_URL}"
   echo "  Settings:      $CONF"
   echo "  Logs:          $LOG (summary), $LOG.detail (full command output)"
 }
@@ -446,7 +566,10 @@ finish() {
 
 main() {
   parse_args "$@"
-  if [ "$DRY_RUN" != 1 ]; then : > "$LOG"; : > "$LOG.detail"; exec > >(tee -a "$LOG") 2>&1; fi
+  if [ "$DRY_RUN" != 1 ]; then
+    : > "$LOG"; : > "$LOG.detail"; chmod 600 "$LOG" "$LOG.detail"
+    exec > >(tee -a "$LOG") 2>&1
+  fi
   trap 'on_err $LINENO' ERR
   preflight
   step_packages
@@ -455,6 +578,7 @@ main() {
   step_usb
   step_pf_dir
   step_commands
+  step_dashboard
   step_tailscale
   step_stf
   step_check

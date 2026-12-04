@@ -55,13 +55,15 @@ It asks for your sudo password once, takes a few minutes, and does guide section
 | Commands | The `pf-*` commands below, plus settings in `/etc/phonebotfarm.conf` |
 | Services | adb server at boot, and a health check every 10 minutes that logs to `~/pf/health.csv` |
 | Tailscale | Installed; run `sudo tailscale up` once to log in (or pass `--tailscale-authkey`) |
-| STF dashboard | Docker plus DeviceFarmer STF at `http://HOST-IP:7100` |
+| Dashboard | The PhoneBotFarm control panel at `http://HOST-IP:8080`, behind a password ([details below](#the-dashboard)) |
+| STF device lab | Docker plus DeviceFarmer STF at `http://HOST-IP:7100` (optional, skip with `--no-stf`) |
 
 You can run it again at any time. It skips steps that are already done, keeps your files and settings, and updates adb to the newest version. Useful options:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/migtam628/PhoneBotFarm/main/install.sh | bash -s -- --help
 #   --no-stf  --no-tailscale  --phones N  --stf-ip IP  --alert-url URL
+#   --no-dashboard  --dashboard-port N  --dashboard-password PW
 #   --hostname pf-host  --yes  --reboot  --dry-run (shows the plan, changes nothing)
 ```
 
@@ -70,10 +72,11 @@ curl -fsSL https://raw.githubusercontent.com/migtam628/PhoneBotFarm/main/install
 ### After the install
 
 1. Reboot so the USB and group changes take effect.
-2. Set up each phone by hand (guide 7.1), plug it in and tap **Always allow**.
-3. Run `pf-map`. It tells you which cable to unplug and writes `~/pf/phones.csv` from what it sees.
-4. Run `pf-configure` to turn animations off, set dark mode and low brightness, and set a 2-minute screen timeout on all of them.
-5. Run `pf-status`. Every phone should say `device`.
+2. Open the dashboard address the installer printed and sign in with the password it showed you (or the one you typed).
+3. Set up each phone by hand (guide 7.1), plug it in and tap **Always allow**.
+4. On the **Phones** page, press **Map hub ports** and follow it (or run `pf-map` over SSH). It tells you which cable to unplug and writes `~/pf/phones.csv`.
+5. Select all ready phones and press **Apply lab settings** (or run `pf-configure`) to turn animations off, set dark mode and low brightness, and set a 2-minute screen timeout.
+6. Every phone should show **Ready** (or `device` in `pf-status`).
 
 ### Commands
 
@@ -85,24 +88,76 @@ curl -fsSL https://raw.githubusercontent.com/migtam628/PhoneBotFarm/main/install
 | `pf-health` | Logs battery and temperature and sends an alert if a phone is offline or hot. Runs every 10 min |
 | `pf-run [job.py]` | Runs an automation script with the lab's Python env (default: `run_all.py`) |
 | `pf-reboot-all` | Reboots the phones one at a time, one per minute (weekly maintenance) |
+| `pf-dashboard-passwd` | Sets a new dashboard password and signs everyone out. Use it if you forget the password |
 
 Alerts go to `ALERT_URL` in `/etc/phonebotfarm.conf` (an n8n webhook, for example) as a POST with a `text` field.
 
+## The dashboard
+
+The installer sets up a web control panel on the host, so after the install you can run the lab from a browser on your Mac, phone or tablet instead of SSH. It runs as the lab user, starts at boot (`pf-dashboard.service`), and listens on port 8080.
+
+![Phones page](docs/dashboard/phones.png)
+
+| Page | What you can do there |
+|---|---|
+| **Phones** | Every phone with a live picture, battery, temperature, state and hub port, and a sentence at the top that says what needs attention. Select phones to wake them, send them Home, apply the lab settings, reboot them or start a job. Rename a phone, map the hub ports step by step, and install an APK on many phones at once |
+| **Screen** | Control one phone: click to tap, drag to swipe, type text, and press Home, Back, Recents, Power and the volume keys |
+| **Jobs** | Run `run_all.py` or any script you upload on the phones you pick, watch the log live, stop it, and see past runs. A phone runs one job at a time |
+| **Health** | Battery temperature and level charts for the last 6 hours, 24 hours or 7 days, with the warn and unplug lines, plus the alert history |
+| **Host** | The mini PC's address, Tailscale, load, memory, disk and services. Restart adb or STF, or reboot the host. If the hub is on a TP-Link Kasa EP25 smart plug, see its power draw and power-cycle the hub |
+| **Settings** | Phone count, temperature limits and alert webhook (written to `/etc/phonebotfarm.conf`), the smart plug, and the password |
+
+| Screen control | Health history | On a phone |
+|---|---|---|
+| ![Screen page](docs/dashboard/screen.png) | ![Health page](docs/dashboard/health.png) | ![Phones page on a phone](docs/dashboard/mobile.png) |
+
+**Signing in.** There's one password. The installer asks for it, takes `--dashboard-password` (or `PF_DASHBOARD_PASSWORD`), or makes a random one and prints it at the end. Run `sudo pf-dashboard-passwd` on the host to change it. Sessions last 12 hours, and after five wrong passwords in five minutes, that device has to wait a few minutes before trying again.
+
+**Keep it private.** Open it on your LAN or over Tailscale (`http://pf-host:8080` from any device on your tailnet). Never port-forward it on the router: anyone who gets in can control the phones and reboot the host.
+
+**What it can do as root.** Only two things, through `/etc/sudoers.d/phonebotfarm-dashboard`: restart the adb service and reboot the host. Everything else runs as the lab user. The Settings page can edit `/etc/phonebotfarm.conf`, so the `pf-*` commands read that file as plain `KEY=value` lines and never run it as a script.
+
+Its private data (password hash, session key, smart plug login, job logs) is in `/var/lib/phonebotfarm`, readable only by the lab user.
+
+### Trying it or changing it
+
+To see the dashboard without phones, run the demo. It fakes 10 phones, 24 hours of health readings, jobs and a smart plug:
+
+```bash
+cd dashboard/server
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/python ../dev/demo.py          # http://127.0.0.1:8080, password: demo-password
+```
+
+The server is FastAPI (`dashboard/server`). The web app is React, TypeScript, Tailwind and Vite (`dashboard/web`). The built web app in `dashboard/web/dist` is committed, so the host never needs Node. After changing the web app:
+
+```bash
+cd dashboard/web && npm install
+npm run dev        # hot reload on :5173, talks to the server on :8080
+npm run build      # rebuild dist/ before you commit
+```
+
+Server tests use a fake `adb`, so they run anywhere: `cd dashboard/server && .venv/bin/pip install pytest httpx && .venv/bin/python -m pytest tests`.
+
 ### Viewing a phone from your Mac
 
-`mac/pf-view.sh` opens the SSH tunnel to the host, runs scrcpy on the phone you pick (`./pf-view.sh PF-03`), and closes the tunnel when you close the window. The first time, it installs scrcpy and adb with Homebrew if they're missing. Set `PF_HOST=you@pf-host` if your SSH login differs.
+For smooth, full-speed control of one phone, use scrcpy instead of the dashboard's Screen page. `mac/pf-view.sh` opens the SSH tunnel to the host, runs scrcpy on the phone you pick (`./pf-view.sh PF-03`), and closes the tunnel when you close the window. The first time, it installs scrcpy and adb with Homebrew if they're missing. Set `PF_HOST=you@pf-host` if your SSH login differs.
 
 ## Repo layout
 
 ```
 install.sh         one-command host installer
 host/
-  bin/             pf-status, pf-map, pf-configure, pf-health, pf-run, pf-reboot-all
+  bin/             pf-status, pf-map, pf-configure, pf-health, pf-run, pf-reboot-all, pf-dashboard-passwd
   lib/pf-lib.sh    shared helpers for the pf-* commands
   pf/run_all.py    example job (guide 10.1)
   stf/             STF docker-compose template
+dashboard/
+  server/          FastAPI app (app/), tests with a fake adb (tests/)
+  web/             React app (src/) and the built copy the host serves (dist/)
+  dev/demo.py      the dashboard with a simulated 10-phone lab
 mac/pf-view.sh     view a phone from your Mac over SSH
-docs/              the three PDFs
+docs/              the three PDFs, and dashboard screenshots
 equipment/         equipment.csv
 source/
   setup-guide/     build.py, diagrams.py, render.py

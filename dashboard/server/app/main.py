@@ -1,0 +1,118 @@
+"""PhoneBotFarm dashboard: a FastAPI app that serves the API and the built web UI.
+
+Run:  uvicorn app.main:app --host 0.0.0.0 --port 8080   (the installer sets this up as
+the pf-dashboard service).
+"""
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import auth
+from .config import VERSION, WEB_DIST
+from .routes import other, phones as phone_routes
+from .services import adb, jobs, mapping, power
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    jobs.recover()
+    try:
+        await adb.start_server()  # so later adb calls never have to start it themselves
+    except adb.AdbError:
+        pass  # shown on the Phones and Host pages instead
+    yield
+    await mapping.cancel()
+
+
+app = FastAPI(title="PhoneBotFarm dashboard", version=VERSION, lifespan=lifespan,
+              docs_url=None, redoc_url=None, openapi_url=None)
+
+
+# Errors from the services become short, readable messages for the UI.
+@app.exception_handler(adb.AdbError)
+@app.exception_handler(jobs.JobError)
+@app.exception_handler(power.PowerError)
+@app.exception_handler(ValueError)
+@app.exception_handler(RuntimeError)
+async def friendly_error(_req: Request, exc: Exception):
+    return JSONResponse({"detail": str(exc) or exc.__class__.__name__}, status_code=400)
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    resp: Response = await call_next(request)
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    resp.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; "
+        "script-src 'self'; connect-src 'self'; frame-ancestors 'none'")
+    if request.url.path.startswith("/api/"):
+        resp.headers.setdefault("Cache-Control", "no-store")
+    return resp
+
+
+# ---------- sign in ----------
+class Login(BaseModel):
+    password: str
+
+
+@app.get("/api/session")
+async def session(request: Request):
+    return {"authenticated": auth.token_valid(request.cookies.get(auth.COOKIE)),
+            "has_password": auth.has_password(), "version": VERSION}
+
+
+@app.post("/api/login")
+async def login(body: Login, request: Request):
+    ip = request.client.host if request.client else "?"
+    auth.throttle(ip)
+    stored = auth.load_secrets().get("password_hash")
+    if not stored:
+        raise HTTPException(400, "No dashboard password is set. On the host run: sudo pf-dashboard-passwd")
+    if not auth.check_password(body.password, stored):
+        auth.record_failure(ip)
+        raise HTTPException(401, "Wrong password.")
+    resp = JSONResponse({"ok": True})
+    resp.set_cookie(auth.COOKIE, auth.make_token(), max_age=auth.SESSION_SECONDS, httponly=True,
+                    samesite="strict", secure=request.url.scheme == "https", path="/")
+    return resp
+
+
+@app.post("/api/logout")
+async def logout():
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(auth.COOKIE, path="/")
+    return resp
+
+
+for r in (phone_routes.router, other.router):
+    app.include_router(r, dependencies=[Depends(auth.require_auth)])
+
+
+@app.api_route("/api/{_rest:path}", methods=["GET", "POST", "PUT", "DELETE"])
+async def api_not_found(_rest: str):
+    raise HTTPException(404, "Not found.")
+
+
+# ---------- web UI ----------
+if (WEB_DIST / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=WEB_DIST / "assets"), name="assets")
+
+
+@app.api_route("/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
+async def spa(path: str):
+    f = (WEB_DIST / path).resolve()
+    if path and f.is_file() and WEB_DIST.resolve() in f.parents:
+        return FileResponse(f)
+    index = WEB_DIST / "index.html"
+    if index.exists():
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
+    return HTMLResponse("<h1>PhoneBotFarm dashboard</h1><p>The web UI hasn't been built. "
+                        "Run <code>npm run build</code> in dashboard/web.</p>")

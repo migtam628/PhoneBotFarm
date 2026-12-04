@@ -2,10 +2,24 @@
 # Shared settings and helpers for the pf-* commands. Sourced, not run.
 
 PF_CONF=${PF_CONF:-/etc/phonebotfarm.conf}
-if [ -r "$PF_CONF" ]; then
-  # shellcheck disable=SC1090
-  . "$PF_CONF"
-fi
+
+# Read KEY=value lines from the settings file without running it as a script, since
+# the dashboard (running as the lab user) can edit it. Only known keys are taken.
+pf_read_conf() {
+  local line key val
+  [ -r "$PF_CONF" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ "$line" =~ ^[[:space:]]*([A-Z_]+)=(.*)$ ]] || continue
+    key=${BASH_REMATCH[1]} val=${BASH_REMATCH[2]}
+    val=${val%%[[:space:]]#*}                     # drop a trailing comment
+    val=${val%"${val##*[![:space:]]}"}            # trim trailing spaces
+    if [[ "$val" =~ ^\"(.*)\"$ ]] || [[ "$val" =~ ^\'(.*)\'$ ]]; then val=${BASH_REMATCH[1]}; fi
+    case "$key" in
+      PF_USER|PF_DIR|PF_EXPECTED|PF_TEMP_WARN|PF_TEMP_UNPLUG|ALERT_URL|PHONES_CSV) printf -v "$key" '%s' "$val" ;;
+    esac
+  done < "$PF_CONF"
+}
+pf_read_conf
 
 PF_DIR=${PF_DIR:-$HOME/pf}
 PF_EXPECTED=${PF_EXPECTED:-10}
