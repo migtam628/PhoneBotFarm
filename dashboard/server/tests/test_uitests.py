@@ -118,6 +118,9 @@ def test_run_passes_on_every_ready_phone(client, lab):
     assert all(x["env"] == {"USER_EMAIL": "qa@mttech.test"} and x["no_analytics"] == "1" for x in c)
     assert all(x["flows"] == ["login.yaml", "open_job.yaml"] for x in c)
     assert sum("screenrecord" in x for x in adb_log(lab)) >= 3
+    for s in READY:  # a uiautomator2 server left by a job would block Maestro's driver
+        assert f"{s} shell pkill -f 'com[.]github[.]uiautomator'" in adb_log(lab)
+        assert f"{s} shell am force-stop com.github.uiautomator" in adb_log(lab)
     assert not [f for s in READY for f in (lab["fake"] / "rec" / s).glob("*.mp4")]  # deleted from the phones
     assert jobs.busy_serials() == set()
     listed = client.get("/api/tests").json()

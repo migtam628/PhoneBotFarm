@@ -9,6 +9,7 @@ A 10-phone Android test lab, built from scratch, for testing the MT Tech Service
 | [Phone Farm Quick Start](docs/Phone%20Farm%20Quick%20Start.pdf) | One illustrated page: the wiring diagram and 8 steps from buying the gear to all ten phones answering adb |
 | [Phone Farm Setup Guide](docs/Phone%20Farm%20Setup%20Guide.pdf) | The full 21-page illustrated guide: hardware, Ubuntu host, adb, phone settings, STF dashboard, automation, network isolation and monitoring |
 | [Public IP per Phone Guide](docs/Public%20IP%20per%20Phone%20Guide.pdf) | 12-page companion guide: giving each phone its own public address (IPv6, or an AT&T static IP block) |
+| [Production checklist](docs/production-checklist.md) | What to check, in order, when the hardware arrives: power, host, phones, apps, UI tests, schedules, alerts and recovery drills |
 | [Equipment list](equipment/equipment.csv) | Every item with quantity, December 2026 price, link, priority and notes |
 
 ## Cost (December 2026)
@@ -78,6 +79,8 @@ curl -fsSL https://raw.githubusercontent.com/migtam628/PhoneBotFarm/main/install
 4. On the **Phones** page, press **Map hub ports** and follow it (or run `pf-map` over SSH). It tells you which cable to unplug and writes `~/pf/phones.csv`.
 5. Select all ready phones and press **Apply lab settings** (or run `pf-configure`) to turn animations off, set dark mode and low brightness, and set a 2-minute screen timeout.
 6. Every phone should show **Ready** (or `device` in `pf-status`).
+
+Before you rely on the lab, work through the [production checklist](docs/production-checklist.md): it checks the host, the phones, app installs, test runs, schedules and alerts, and walks through a few failures on purpose.
 
 ### Commands
 
