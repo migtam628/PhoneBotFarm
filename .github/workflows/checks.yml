@@ -108,9 +108,19 @@ jobs:
           sudo test -f "/var/lib/phonebotfarm/apps/ci-app/$(curl -fs -b jar localhost:8080/api/apps | python3 -c 'import json,sys; print(json.load(sys.stdin)["apps"][0]["current"]["file"])')"
           systemctl is-active --quiet adb.service
 
+      - name: Maestro is installed and the Tests page sees it
+        run: |
+          test "$(cat /opt/maestro/VERSION)" = 2.13.0
+          MAESTRO_CLI_NO_ANALYTICS=1 MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED=true maestro --version
+          curl -fs -c jar -H 'Content-Type: application/json' -d "{\"password\":\"$PW\"}" localhost:8080/api/login >/dev/null
+          curl -fs -b jar localhost:8080/api/tests | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["maestro"]["installed"] and d["maestro"]["version"] == "2.13.0", d["maestro"]; assert [f["file"] for f in d["flows"]] == ["example_settings.yaml"], d["flows"]; print("maestro:", d["maestro"])'
+          # No phones here, so a run is refused with a clear reason.
+          curl -s -b jar -H 'X-PF-Request: 1' -H 'Content-Type: application/json' -d '{}' localhost:8080/api/tests/runs | grep -q "No phones are ready"
+
       - name: Second run keeps settings and changes the password
         run: |
-          ./install.sh -y --no-upgrade --no-tailscale --no-stf --no-reboot --dashboard-password "second-$PW"
+          ./install.sh -y --no-upgrade --no-tailscale --no-stf --no-reboot --dashboard-password "second-$PW" | tee second.log
+          grep -q "Maestro 2.13.0 already installed" second.log
           grep -Eq '^PF_EXPECTED="?8"?$' /etc/phonebotfarm.conf
           sleep 3
           curl -fs -H 'Content-Type: application/json' -d "{\"password\":\"second-$PW\"}" localhost:8080/api/login >/dev/null

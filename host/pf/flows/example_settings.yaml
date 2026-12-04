@@ -1,0 +1,13 @@
+# Example UI test (Maestro flow). It opens Android Settings and checks that it shows,
+# so you can see a test run work before writing your own.
+#
+# For your app: copy this file, change appId to your app's package (for example
+# com.mttech.tech) and add your steps. Docs: https://docs.maestro.dev
+# Delete this file once you have your own flows; a run uses every flow here unless you pick some.
+appId: com.android.settings
+name: Example - open Settings
+tags:
+  - example
+---
+- launchApp
+- assertVisible: "Settings"

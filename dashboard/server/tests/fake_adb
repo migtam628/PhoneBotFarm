@@ -64,6 +64,28 @@ case "$1" in
           mkdir -p "$F/pkgs/$s"; echo "$code $name" > "$F/pkgs/$s/$pkg"
         fi
         echo "Success" ;;
+      "logcat -c") exit 0 ;;
+      "logcat -v threadtime")
+        printf '12-04 10:00:00.000  1234  1234 I ActivityManager: Start proc com.mttech.tech\n'
+        exec sleep 3600 ;;
+      shell\ screenrecord\ *)
+        # Writes a fake video that "records" until pkill -INT screenrecord or the time limit.
+        echo "$s $*" >> "$F/log"
+        mkdir -p "$F/rec/$s"; out="$F/rec/$s/$(basename "${*: -1}")"
+        printf 'fake mp4 %s' "${*: -1}" > "$out"
+        for _ in $(seq 1 "$(( $4 * 10 ))"); do
+          [ -e "$F/rec/$s/stop" ] && break
+          sleep 0.1
+        done
+        rm -f "$F/rec/$s/stop"; exit 0 ;;
+      "shell pkill -INT screenrecord")
+        mkdir -p "$F/rec/$s"; touch "$F/rec/$s/stop" ;;
+      shell\ rm\ -f\ *)
+        shift 3; for x in "$@"; do rm -f "$F/rec/$s/$(basename "$x")"; done ;;
+      pull\ *)
+        src="$F/rec/$s/$(basename "$2")"
+        if [ -f "$src" ]; then cp "$src" "$3"; echo "$2: 1 file pulled"
+        else echo "adb: error: failed to stat remote object '$2': No such file or directory" >&2; exit 1; fi ;;
       uninstall\ *)
         echo "$s $*" >> "$F/log"
         if [ -f "$F/pkgs/$s/$2" ]; then rm "$F/pkgs/$s/$2"; echo "Success"

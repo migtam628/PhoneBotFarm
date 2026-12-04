@@ -507,14 +507,15 @@ def explain(err: str) -> str:
     return (lines[-1] if lines else "The install failed.")[:300]
 
 
-async def _bring_up(a: dict, cur: dict, serial: str, force: bool) -> str:
-    """Make one phone match the current build. Returns installed/current/failed/newer/waiting/skipped."""
+async def _bring_up(a: dict, cur: dict, serial: str, force: bool, owned: bool = False) -> str:
+    """Make one phone match the current build. Returns installed/current/failed/newer/waiting/skipped.
+    owned: the caller already holds the phone (a test run updating its apps first)."""
     rec = a["phones"].get(serial, {})  # "sha" is the build we last installed there
     tries = rec.get("tries", 0) + 1 if rec.get("fail_sha") == cur["sha256"] else 1
     if (not force and rec.get("state") == "failed" and rec.get("fail_sha") == cur["sha256"]
             and (rec.get("tries", 0) >= MAX_TRIES or time.time() - rec.get("at", 0) < RETRY_AFTER)):
         return "skipped"
-    if not jobs.hold(serial, f"installing {a['name']}"):
+    if not owned and not jobs.hold(serial, f"installing {a['name']}"):
         _set_phone(a["id"], serial, state="waiting", message="Busy with a job. Installs when it's free.")
         return "waiting"
     try:
@@ -543,10 +544,12 @@ async def _bring_up(a: dict, cur: dict, serial: str, force: bool) -> str:
         _set_phone(a["id"], serial, state="current", sha=cur["sha256"], tries=0, version=cur["label"], message="")
         return "installed"
     finally:
-        jobs.release(serial)
+        if not owned:
+            jobs.release(serial)
 
 
-async def install_pass(app_id: str, serials: list[str] | None = None, force: bool = False) -> dict:
+async def install_pass(app_id: str, serials: list[str] | None = None, force: bool = False,
+                       owned: bool = False) -> dict:
     """Bring the chosen phones (default: every ready one) up to the current build."""
     a = _find(_load(), app_id)
     cur = a.get("current")
@@ -561,7 +564,7 @@ async def install_pass(app_id: str, serials: list[str] | None = None, force: boo
 
     async def one(s):
         async with sem:
-            return s, await _bring_up(a, cur, s, force)
+            return s, await _bring_up(a, cur, s, force, owned)
 
     results = dict(await asyncio.gather(*(one(s) for s in targets)))
     counts: dict[str, int] = {}
