@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Fake adb used by the tests and the demo. No phones needed.
+# $FAKE/devices has one line per phone: "serial state model temp_tenths battery_level"
+# Touch $FAKE/unplugged/SERIAL to make a phone vanish. Screens come from
+# $FAKE/screens/SERIAL.png (or default.png). Every command a phone receives is
+# appended to $FAKE/log.
+F=${FAKE:?set FAKE to the fake lab folder}
+case "$1" in
+  start-server)
+    # Like the real adb: the server forks into the background and keeps the parent's
+    # stdout/stderr unless the caller detached them.
+    [ -n "${FAKE_FORK:-}" ] && (sleep 30 &)
+    exit 0 ;;
+  kill-server) exit 0 ;;
+  version) echo "Android Debug Bridge version 1.0.41"; echo "Version 37.0.3-fake"; exit 0 ;;
+  devices)
+    echo "List of devices attached"
+    while read -r s st m _ _; do
+      [ -z "$s" ] && continue
+      [ -e "$F/unplugged/$s" ] && continue
+      if [ "${2:-}" = -l ]; then
+        printf '%s\t%s usb:1-1.%s product:a15 model:%s device:a15 transport_id:1\n' "$s" "$st" "${s: -1}" "$m"
+      else
+        printf '%s\t%s\n' "$s" "$st"
+      fi
+    done < "$F/devices"
+    echo; exit 0 ;;
+  -s)
+    s=$2; shift 2
+    line=$(grep "^$s " "$F/devices")
+    read -r _ st m t l <<<"$line"
+    if [ -z "$line" ] || [ -e "$F/unplugged/$s" ]; then echo "error: device '$s' not found" >&2; exit 1; fi
+    if [ "$st" != device ]; then echo "error: device $st" >&2; exit 1; fi
+    [ -n "${FAKE_DELAY:-}" ] && sleep "$FAKE_DELAY"
+    case "$*" in
+      "shell getprop ro.product.model") printf '%s\r\n' "${m//_/ }" ;;
+      "shell getprop ro.build.version.release") printf '15\r\n' ;;
+      "shell dumpsys battery")
+        printf 'Current Battery Service state:\r\n  AC powered: false\r\n  USB powered: true\r\n  status: 2\r\n  level: %s\r\n  scale: 100\r\n  voltage: 4100\r\n  temperature: %s\r\n' "$l" "$t" ;;
+      "exec-out screencap -p")
+        f="$F/screens/$s.png"; [ -f "$f" ] || f="$F/screens/default.png"; cat "$f" ;;
+      "shell wm size") printf 'Physical size: 1080x2340\r\n' ;;
+      shell\ input\ *|shell\ settings\ put*|"shell cmd uimode night yes"|reboot)
+        echo "$s $*" >> "$F/log" ;;
+      install\ *)
+        echo "$s $*" >> "$F/log"
+        echo "Performing Streamed Install"; echo "Success" ;;
+      *) echo "fake adb: unhandled: $*" >&2; exit 1 ;;
+    esac ;;
+  *) echo "fake adb: unhandled: $*" >&2; exit 1 ;;
+esac

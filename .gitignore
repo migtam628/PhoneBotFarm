@@ -3,3 +3,9 @@ __pycache__/
 source/**/*.html
 *.png
 .DS_Store
+# Dashboard
+dashboard/venv/
+dashboard/server/.venv/
+dashboard/web/node_modules/
+!docs/dashboard/*.png
+!dashboard/web/dist/**

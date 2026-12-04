@@ -7,6 +7,10 @@ from concurrent.futures import ThreadPoolExecutor
 import uiautomator2 as u2
 
 PHONES = list(csv.DictReader(open(os.path.expanduser("~/pf/phones.csv"))))
+# The dashboard passes the phones you picked in PF_SERIALS (comma-separated).
+ONLY = [s for s in os.environ.get("PF_SERIALS", "").split(",") if s]
+if ONLY:
+    PHONES = [p for p in PHONES if p["serial"] in ONLY]
 os.makedirs("shots", exist_ok=True)
 
 def job(p):
@@ -26,7 +30,7 @@ def safe(p):
         return p["label"], f"FAILED: {e}"
 
 if not PHONES:
-    raise SystemExit("phones.csv is empty. Run pf-map first.")
+    raise SystemExit("No phones to run on. Run pf-map first, or pick phones in the dashboard.")
 
 with ThreadPoolExecutor(max_workers=len(PHONES)) as pool:
     for label, result in pool.map(safe, PHONES):

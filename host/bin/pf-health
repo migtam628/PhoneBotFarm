@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # pf-health: log each phone's battery level and temperature, and alert on problems (guide 12.1).
 # The installer runs it every 10 minutes with a systemd timer (pf-health.timer).
-# Log: $PF_DIR/health.csv. Alerts go to ALERT_URL in /etc/phonebotfarm.conf, if set.
+# Log: $PF_DIR/health.csv, alerts in $PF_DIR/alerts.csv. Alerts go to ALERT_URL in /etc/phonebotfarm.conf, if set.
 set -uo pipefail
 # shellcheck source=host/lib/pf-lib.sh
 . "$(dirname "$(readlink -f "$0")")/../lib/pf-lib.sh"
@@ -14,9 +14,13 @@ LOG=$PF_DIR/health.csv
 mkdir -p "$PF_DIR"
 [ -s "$LOG" ] || echo "time,label,serial,battery_pct,temp_c" > "$LOG"
 
+ALERTS=$PF_DIR/alerts.csv
 alert() {
   logger -t pf-health "$1" 2>/dev/null || true
   echo "ALERT: $1"
+  [ -s "$ALERTS" ] || echo "time,message" > "$ALERTS"
+  printf '%s,"%s"\n' "$(date -Is)" "${1//\"/\'}" >> "$ALERTS"
+  if [ "$(wc -l < "$ALERTS")" -gt 2000 ]; then tail -n 1000 "$ALERTS" > "$ALERTS.tmp" && mv "$ALERTS.tmp" "$ALERTS"; fi
   [ -n "$ALERT_URL" ] && curl -fsS -m 10 -X POST --data-urlencode "text=$1" "$ALERT_URL" >/dev/null 2>&1
   return 0
 }
