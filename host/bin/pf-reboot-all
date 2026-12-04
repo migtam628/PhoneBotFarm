@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# pf-reboot-all: reboot the phones one after another (weekly task in guide 12.2).
+set -uo pipefail
+# shellcheck source=host/lib/pf-lib.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/pf-lib.sh"
+
+DELAY=60 YES=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --delay) DELAY=$2; shift 2 ;;
+    -y|--yes) YES=1; shift ;;
+    -h|--help) echo "Usage: pf-reboot-all [--delay SECONDS] [--yes]   Reboot every phone, one every 60 s by default."; exit 0 ;;
+    *) echo "Unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+pf_need_adb
+
+mapfile -t serials < <(pf_ready)
+[ ${#serials[@]} -gt 0 ] || pf_die "No authorized phones connected."
+if [ "$YES" != 1 ]; then
+  read -r -p "Reboot ${#serials[@]} phones, one every ${DELAY}s? [y/N] " ans </dev/tty
+  case "$ans" in y|Y|yes) ;; *) echo "Cancelled."; exit 0 ;; esac
+fi
+
+i=0
+for s in "${serials[@]}"; do
+  i=$((i + 1))
+  echo "$(date +%H:%M:%S) rebooting $(pf_label "$s") ($s)"
+  "$ADB" -s "$s" reboot </dev/null || echo "  reboot command failed for $s"
+  [ "$i" -lt ${#serials[@]} ] && sleep "$DELAY"
+done
+echo "Done. Give them two minutes, then run pf-status."

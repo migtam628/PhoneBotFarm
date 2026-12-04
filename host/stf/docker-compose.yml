@@ -1,0 +1,23 @@
+# DeviceFarmer STF web dashboard (guide 9.1). Written by the PhoneBotFarm installer.
+# Open http://__PUBLIC_IP__:7100 on your LAN or Tailscale. Never port-forward 7100:
+# local mode has no real login, so anyone who reaches it controls every phone.
+services:
+  rethinkdb:
+    image: rethinkdb:2.4
+    restart: unless-stopped
+    network_mode: host
+    command: rethinkdb --bind 127.0.0.1 --no-http-admin
+    volumes:
+      - rethinkdb-data:/data
+
+  stf:
+    image: devicefarmer/stf:latest
+    restart: unless-stopped
+    network_mode: host
+    depends_on: [rethinkdb]
+    environment:
+      - RETHINKDB_PORT_28015_TCP=tcp://127.0.0.1:28015
+    command: stf local --public-ip __PUBLIC_IP__
+
+volumes:
+  rethinkdb-data:

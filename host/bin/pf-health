@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# pf-health: log each phone's battery level and temperature, and alert on problems (guide 12.1).
+# The installer runs it every 10 minutes with a systemd timer (pf-health.timer).
+# Log: $PF_DIR/health.csv. Alerts go to ALERT_URL in /etc/phonebotfarm.conf, if set.
+set -uo pipefail
+# shellcheck source=host/lib/pf-lib.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/pf-lib.sh"
+
+case "${1:-}" in -h|--help) echo "Usage: pf-health    Log battery level and temperature, alert on problems."; exit 0;; esac
+pf_need_adb
+
+ALERT_URL=${ALERT_URL:-}
+LOG=$PF_DIR/health.csv
+mkdir -p "$PF_DIR"
+[ -s "$LOG" ] || echo "time,label,serial,battery_pct,temp_c" > "$LOG"
+
+alert() {
+  logger -t pf-health "$1" 2>/dev/null || true
+  echo "ALERT: $1"
+  [ -n "$ALERT_URL" ] && curl -fsS -m 10 -X POST --data-urlencode "text=$1" "$ALERT_URL" >/dev/null 2>&1
+  return 0
+}
+
+mapfile -t serials < <(pf_ready)
+count=${#serials[@]}
+[ "$count" -lt "$PF_EXPECTED" ] && alert "Phone farm: only $count/$PF_EXPECTED phones online"
+
+now=$(date -Is)
+for s in "${serials[@]}"; do
+  label=$(pf_label "$s")
+  read -r lvl tmp < <(pf_battery "$s")
+  echo "$now,$label,$s,$lvl,$tmp" >> "$LOG"
+  if pf_ge "$tmp" "$PF_TEMP_UNPLUG"; then
+    alert "Phone farm: $label battery at ${tmp}C. Unplug it now."
+  elif pf_ge "$tmp" "$PF_TEMP_WARN"; then
+    alert "Phone farm: $label battery at ${tmp}C. Check it."
+  fi
+done
+echo "$now: $count of $PF_EXPECTED phones online, logged to $LOG"

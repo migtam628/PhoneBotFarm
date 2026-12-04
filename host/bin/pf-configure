@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# pf-configure: apply the lab settings to every connected phone at once (guide 7.2).
+# Animations off, low brightness, dark mode, 2-minute screen timeout.
+# The per-phone steps in guide 7.1 (battery protection, USB debugging, no screen
+# lock, updates off) still have to be done by hand on each phone first.
+set -uo pipefail
+# shellcheck source=host/lib/pf-lib.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/pf-lib.sh"
+
+usage() {
+  cat <<EOF
+Usage: pf-configure [SERIAL|LABEL ...]
+Applies the lab settings to the given phones, or to every connected phone.
+EOF
+}
+
+case "${1:-}" in -h|--help) usage; exit 0 ;; esac
+pf_need_adb
+
+targets=()
+if [ $# -gt 0 ]; then
+  for a in "$@"; do
+    # Accept a label like PF-03 as well as a serial.
+    s=$( [ -r "$PHONES_CSV" ] && awk -F, -v l="$a" 'NR > 1 && toupper($1) == toupper(l) { print $2; exit }' "$PHONES_CSV")
+    targets+=("${s:-$a}")
+  done
+else
+  mapfile -t targets < <(pf_ready)
+fi
+[ ${#targets[@]} -gt 0 ] || pf_die "No authorized phones connected. Run pf-status to see why."
+
+SETTINGS=(
+  "global window_animation_scale 0"
+  "global transition_animation_scale 0"
+  "global animator_duration_scale 0"
+  "system screen_brightness_mode 0"
+  "system screen_brightness 20"
+  "system screen_off_timeout 120000"
+)
+
+done_n=0; failed=()
+for s in "${targets[@]}"; do
+  label=$(pf_label "$s"); ok=1
+  for kv in "${SETTINGS[@]}"; do
+    # shellcheck disable=SC2086
+    "$ADB" -s "$s" shell settings put $kv </dev/null >/dev/null 2>&1 || ok=0
+  done
+  "$ADB" -s "$s" shell cmd uimode night yes </dev/null >/dev/null 2>&1 || ok=0
+  if [ "$ok" = 1 ]; then
+    echo "configured $label ($s)"; done_n=$((done_n + 1))
+  else
+    echo "FAILED     $label ($s)"; failed+=("$label")
+  fi
+done
+
+echo
+echo "$done_n of ${#targets[@]} phones configured."
+[ ${#failed[@]} -eq 0 ] || { echo "Failed: ${failed[*]}. Check them with pf-status."; exit 1; }

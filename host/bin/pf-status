@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# pf-status: one-screen check of every phone (guide 8.1 and 8.2).
+# Exit code is 0 only when all expected phones are connected and authorized.
+set -uo pipefail
+# shellcheck source=host/lib/pf-lib.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/pf-lib.sh"
+
+case "${1:-}" in -h|--help) echo "Usage: pf-status    Show every phone's state, battery and temperature."; exit 0;; esac
+pf_need_adb
+
+fmt='%-7s %-14s %-15s %-10s %-7s %5s %6s  %s\n'
+# shellcheck disable=SC2059
+printf "$fmt" LABEL SERIAL STATE MODEL ANDROID BATT TEMP NOTE
+ready=0; seen=" "; rows=()
+
+while read -r s st; do
+  [ -n "$s" ] || continue
+  seen="$seen$s "
+  label=$(pf_label "$s"); [ "$label" = "$s" ] && label="?"
+  model=- ver=- lvl=- tmp=- note=""
+  case "$st" in
+    device)
+      ready=$((ready + 1))
+      model=$(pf_sh "$s" getprop ro.product.model)
+      ver=$(pf_sh "$s" getprop ro.build.version.release)
+      read -r lvl tmp < <(pf_battery "$s")
+      if pf_ge "$tmp" "$PF_TEMP_UNPLUG"; then note="HOT: unplug it now (>= ${PF_TEMP_UNPLUG} C)"
+      elif pf_ge "$tmp" "$PF_TEMP_WARN"; then note="warm: check the fan and the battery"
+      fi
+      lvl="$lvl%"; tmp="${tmp}C" ;;
+    unauthorized)   note="unlock it, tap Allow, tick Always allow" ;;
+    offline)        note="replug, or: adb kill-server && adb start-server" ;;
+    no-permissions) note="USB permission problem: re-run the installer, then log out and in" ;;
+    *)              note="unexpected state" ;;
+  esac
+  # shellcheck disable=SC2059
+  rows+=("$(printf "$fmt" "$label" "$s" "$st" "$model" "$ver" "$lvl" "$tmp" "$note")")
+done < <(pf_all)
+
+# Phones listed in phones.csv that adb can't see at all.
+if [ -r "$PHONES_CSV" ]; then
+  while IFS=, read -r label serial port _; do
+    [ "$label" = label ] || [ -z "$serial" ] && continue
+    case "$seen" in *" $serial "*) continue ;; esac
+    # shellcheck disable=SC2059
+    rows+=("$(printf "$fmt" "$label" "$serial" missing - - - - "hub port $port: swap cable or port, check USB debugging")")
+  done < "$PHONES_CSV"
+fi
+[ ${#rows[@]} -eq 0 ] || printf '%s\n' "${rows[@]}" | sort -V
+
+echo
+echo "$ready of $PF_EXPECTED phones ready."
+if command -v lsusb >/dev/null 2>&1; then
+  echo "Samsung devices on the USB bus: $(lsusb -d 04e8: 2>/dev/null | wc -l)"
+fi
+[ -s "$PHONES_CSV" ] && [ "$(wc -l < "$PHONES_CSV")" -gt 1 ] || echo "Ports not mapped yet: run pf-map."
+[ "$ready" -ge "$PF_EXPECTED" ]

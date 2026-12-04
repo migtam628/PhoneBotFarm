@@ -1,0 +1,465 @@
+#!/usr/bin/env bash
+# PhoneBotFarm host installer
+#
+# Sets up the Ubuntu 24.04 host for the 10-phone test lab in one go
+# (Phone Farm Setup Guide sections 6, 7.2, 8, 9 and 12):
+#   adb from Google, USB autosuspend off, Python automation env, pf-* commands,
+#   adb + health-check services, Tailscale, Docker and the STF web dashboard.
+#
+# Run it on the host as your normal user (it asks for sudo when needed):
+#   curl -fsSL https://raw.githubusercontent.com/migtam628/PhoneBotFarm/main/install.sh | bash
+# or from a clone of the repo:
+#   ./install.sh
+#
+# It's safe to run again: finished steps are skipped and adb is updated to Google's latest.
+# Run ./install.sh --help for options.
+
+set -Eeuo pipefail
+
+REPO_URL="https://github.com/migtam628/PhoneBotFarm.git"
+BRANCH="${PBF_BRANCH:-main}"
+INSTALL_DIR="/opt/phonebotfarm"
+PT_URL="https://dl.google.com/android/repository/platform-tools-latest-linux.zip"
+CONF="/etc/phonebotfarm.conf"
+LOG="/tmp/phonebotfarm-install.log"
+
+DO_UPGRADE=1 DO_TAILSCALE=1 DO_STF=1 ASSUME_YES=0 DRY_RUN=0 REBOOT=ask
+PF_USER="" STF_IP="" NEW_HOSTNAME="" ALERT_URL_ARG="" EXPECTED=10
+TS_AUTHKEY=${TS_AUTHKEY:-}
+STEP=0 TOTAL=9 NEED_REBOOT=0 NEED_RELOGIN=0
+WARNINGS=()
+
+usage() {
+  cat <<'EOF'
+PhoneBotFarm host installer
+
+Usage: install.sh [options]
+
+  --user NAME          user who runs the lab (default: you, or the user who ran sudo)
+  --phones N           number of phones in the lab (default 10)
+  --stf-ip IP          address the STF dashboard is opened on (default: this host's LAN IP)
+  --alert-url URL      webhook for health alerts (n8n, a Telegram relay, ...)
+  --tailscale-authkey K  join Tailscale without the browser login (or set TS_AUTHKEY)
+  --hostname NAME      rename this host (the guide uses pf-host)
+  --no-stf             skip Docker and the STF dashboard
+  --no-tailscale       skip Tailscale
+  --no-upgrade         skip "apt upgrade" (still installs what's needed)
+  --reboot / --no-reboot  reboot at the end without asking / don't reboot
+  -y, --yes            don't ask any questions
+  --dry-run            show what would be done, change nothing
+  -h, --help           show this help
+EOF
+}
+
+# ------------------------------------------------------------------ output
+if [ -t 1 ]; then B=$'\e[1m' G=$'\e[32m' Y=$'\e[33m' R=$'\e[31m' D=$'\e[2m' N=$'\e[0m'; else B="" G="" Y="" R="" D="" N=""; fi
+step() { STEP=$((STEP + 1)); printf '\n%s[%d/%d] %s%s\n' "$B" "$STEP" "$TOTAL" "$*" "$N"; }
+info() { printf '      %s\n' "$*"; }
+ok()   { printf '   %s✓%s  %s\n' "$G" "$N" "$*"; }
+warn() { printf '   %s!%s  %s\n' "$Y" "$N" "$*"; WARNINGS+=("$*"); }
+die()  { printf '\n%sError:%s %s\n' "$R" "$N" "$*" >&2; exit 1; }
+on_err() { printf '\n%sThe installer stopped at step %d (line %s).%s Fix the error above and run it again; it picks up where it left off. Full output: %s.detail\n' "$R" "$STEP" "$1" "$N" "$LOG" >&2; }
+
+# ------------------------------------------------------------------ helpers
+SUDO=()
+run()      { if [ "$DRY_RUN" = 1 ]; then printf '      %s+ %s%s\n' "$D" "$*" "$N"; else "$@"; fi; }
+root()     { run "${SUDO[@]}" "$@"; }
+as_user()  { if [ "$(id -un)" = "$PF_USER" ]; then run "$@"; else run sudo -u "$PF_USER" -H "$@"; fi; }
+# quiet CMD...: run a noisy command with its output going to the log only; show the tail if it fails.
+quiet() {
+  if [ "$DRY_RUN" = 1 ]; then printf '      %s+ %s%s\n' "$D" "$*" "$N"; return; fi
+  local rc=0
+  "$@" >>"$LOG.detail" 2>&1 || rc=$?
+  if [ "$rc" != 0 ]; then tail -n 25 "$LOG.detail" >&2; return "$rc"; fi
+}
+apt_get()  { quiet "${SUDO[@]}" env DEBIAN_FRONTEND=noninteractive apt-get -y -q -o Dpkg::Options::=--force-confold "$@"; }
+have()     { command -v "$1" >/dev/null 2>&1; }
+has_tty()  { { : </dev/tty; } 2>/dev/null; }
+
+# write_file PATH MODE OWNER  (content on stdin)
+write_file() {
+  local path=$1 mode=$2 owner=$3
+  if [ "$DRY_RUN" = 1 ]; then printf '      %s+ write %s%s\n' "$D" "$path" "$N"; cat >/dev/null; return; fi
+  "${SUDO[@]}" mkdir -p "$(dirname "$path")"
+  "${SUDO[@]}" tee "$path" >/dev/null
+  "${SUDO[@]}" chmod "$mode" "$path"
+  "${SUDO[@]}" chown "$owner" "$path"
+}
+
+# ask "question" default(y|n): returns 0 for yes. Without a terminal, the default wins.
+ask() {
+  local q=$1 def=$2 ans
+  [ "$ASSUME_YES" = 1 ] && return 0
+  if ! has_tty; then [ "$def" = y ]; return; fi
+  if [ "$def" = y ]; then q="$q [Y/n] "; else q="$q [y/N] "; fi
+  read -r -p "$q" ans </dev/tty || ans=""
+  ans=${ans:-$def}
+  case "$ans" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
+}
+
+# Path of a file shipped with the installer (from the clone we run from, or $INSTALL_DIR).
+src() { if [ -e "$SRC_DIR/$1" ]; then echo "$SRC_DIR/$1"; else echo /dev/null; fi; }
+SRC_DIR=$INSTALL_DIR
+
+# Note: functions used inside $(...) must never fail, or the error trap fires.
+lan_ip() {
+  have ip || return 0
+  { ip -4 route get 1.1.1.1 2>/dev/null || true; } | awk '{ for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit } }'
+}
+
+# ------------------------------------------------------------------ steps
+parse_args() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --user) PF_USER=$2; shift 2 ;;
+      --phones) EXPECTED=$2; shift 2 ;;
+      --stf-ip) STF_IP=$2; shift 2 ;;
+      --alert-url) ALERT_URL_ARG=$2; shift 2 ;;
+      --tailscale-authkey) TS_AUTHKEY=$2; shift 2 ;;
+      --hostname) NEW_HOSTNAME=$2; shift 2 ;;
+      --no-stf) DO_STF=0; shift ;;
+      --no-tailscale) DO_TAILSCALE=0; shift ;;
+      --no-upgrade) DO_UPGRADE=0; shift ;;
+      --reboot) REBOOT=yes; shift ;;
+      --no-reboot) REBOOT=no; shift ;;
+      -y|--yes) ASSUME_YES=1; shift ;;
+      --dry-run) DRY_RUN=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) usage >&2; die "Unknown option: $1" ;;
+    esac
+  done
+  [[ "$EXPECTED" =~ ^[0-9]+$ ]] || die "--phones needs a number."
+}
+
+preflight() {
+  printf '%sPhoneBotFarm host installer%s\n' "$B" "$N"
+
+  [ -r /etc/os-release ] && . /etc/os-release
+  have apt-get || die "This installer needs Ubuntu (apt-get not found)."
+  if [ "${ID:-}" != ubuntu ]; then warn "This isn't Ubuntu (${PRETTY_NAME:-unknown}). Continuing, but only Ubuntu 24.04 is tested."
+  elif [ "${VERSION_ID:-}" != 24.04 ]; then warn "Tested on Ubuntu 24.04; this is ${PRETTY_NAME:-Ubuntu}."; fi
+
+  ARCH=$(uname -m)
+
+  if [ "$(id -u)" = 0 ]; then
+    SUDO=()
+    PF_USER=${PF_USER:-${SUDO_USER:-}}
+    [ -n "$PF_USER" ] && [ "$PF_USER" != root ] ||
+      die "Run this as your normal user (it uses sudo when it needs to), or pass --user NAME."
+  else
+    have sudo || die "sudo is needed."
+    SUDO=(sudo)
+    PF_USER=${PF_USER:-$(id -un)}
+    if [ "$DRY_RUN" != 1 ]; then
+      info "Asking for your password once for sudo..."
+      sudo -v || die "sudo failed."
+      # Keep sudo alive while we run.
+      ( while kill -0 $$ 2>/dev/null; do sudo -n true 2>/dev/null; sleep 50; done ) &
+    fi
+  fi
+  getent passwd "$PF_USER" >/dev/null || die "User $PF_USER doesn't exist."
+  PF_HOME=$(getent passwd "$PF_USER" | cut -d: -f6)
+  PF_DIR="$PF_HOME/pf"
+  HAS_SYSTEMD=0; [ -d /run/systemd/system ] && HAS_SYSTEMD=1
+
+  info "Lab user:  $PF_USER ($PF_DIR)"
+  info "Phones:    $EXPECTED"
+  info "Host:      $(hostname) · ${PRETTY_NAME:-Linux} · $ARCH"
+  info "Includes:  adb, USB fixes, Python env, pf-* commands, health checks$([ "$DO_TAILSCALE" = 1 ] && echo ', Tailscale')$([ "$DO_STF" = 1 ] && echo ', Docker + STF dashboard')"
+  [ "$DRY_RUN" = 1 ] && info "Dry run: nothing will be changed."
+  ask "Continue?" y || { echo "Cancelled."; exit 0; }
+}
+
+step_packages() {
+  step "Ubuntu packages"
+  apt_get update
+  if [ "$DO_UPGRADE" = 1 ]; then apt_get upgrade; ok "System updated"; else info "Skipping apt upgrade (--no-upgrade)"; fi
+  apt_get install curl unzip git usbutils python3-venv ca-certificates android-sdk-platform-tools-common
+  ok "Base packages installed (curl, unzip, git, usbutils, python3-venv, Android udev rules)"
+  if [ -n "$NEW_HOSTNAME" ] && [ "$NEW_HOSTNAME" != "$(hostname)" ]; then
+    root hostnamectl set-hostname "$NEW_HOSTNAME"; ok "Hostname set to $NEW_HOSTNAME"
+  fi
+}
+
+step_source() {
+  step "PhoneBotFarm tools"
+  local here=""
+  if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); fi
+  if [ -n "$here" ] && [ -x "$here/host/bin/pf-status" ]; then
+    if [ "$here" != "$INSTALL_DIR" ]; then
+      root mkdir -p "$INSTALL_DIR"
+      root rm -rf "$INSTALL_DIR/host" "$INSTALL_DIR/mac"
+      root cp -a "$here/host" "$here/mac" "$here/install.sh" "$INSTALL_DIR/"
+    fi
+    SRC_DIR=$here
+    ok "Using the tools from $here"
+  elif [ -d "$INSTALL_DIR/.git" ]; then
+    root git -C "$INSTALL_DIR" pull --ff-only -q
+    ok "Updated $INSTALL_DIR from GitHub"
+  else
+    root rm -rf "$INSTALL_DIR"
+    root git clone -q --depth 1 --branch "$BRANCH" "$REPO_URL" "$INSTALL_DIR"
+    ok "Downloaded the tools to $INSTALL_DIR"
+  fi
+}
+
+step_adb() {
+  step "adb from Google's platform-tools"
+  if [ "$ARCH" != x86_64 ]; then
+    warn "Google's Linux platform-tools are x86_64 only; using Ubuntu's adb package on $ARCH instead."
+    apt_get install adb
+    return
+  fi
+  # Stop any running adb server so the binary can be replaced cleanly.
+  if [ "$HAS_SYSTEMD" = 1 ] && systemctl is-active -q adb 2>/dev/null; then root systemctl stop adb; fi
+  [ -x /opt/platform-tools/adb ] && as_user /opt/platform-tools/adb kill-server >/dev/null 2>&1 || true
+
+  local tmp; tmp=$(mktemp -d)
+  run curl -fsSL -o "$tmp/pt.zip" "$PT_URL"
+  root rm -rf /opt/platform-tools.new
+  root unzip -q -o "$tmp/pt.zip" -d /opt/platform-tools.new
+  root rm -rf /opt/platform-tools
+  root mv /opt/platform-tools.new/platform-tools /opt/platform-tools
+  root rm -rf /opt/platform-tools.new
+  rm -rf "$tmp"
+  root ln -sf /opt/platform-tools/adb /usr/local/bin/adb
+  root ln -sf /opt/platform-tools/fastboot /usr/local/bin/fastboot
+  write_file /etc/profile.d/phonebotfarm.sh 644 root:root <<'EOF'
+# PhoneBotFarm: use Google's adb everywhere, scrcpy included (guide 6.3)
+export PATH=/opt/platform-tools:$PATH
+export ADB=/opt/platform-tools/adb
+EOF
+  root usermod -aG plugdev "$PF_USER"
+  NEED_RELOGIN=1
+  if [ "$DRY_RUN" = 1 ]; then ok "adb would be installed in /opt/platform-tools"
+  else ok "adb $(/opt/platform-tools/adb version | awk '/^Version/ { print $2 }') in /opt/platform-tools, linked in /usr/local/bin"; fi
+  info "Only this adb is used. Two different adb versions knock every phone offline."
+}
+
+step_usb() {
+  step "USB autosuspend off"
+  local param=/sys/module/usbcore/parameters/autosuspend
+  if [ -f /etc/default/grub ] && have update-grub; then
+    if grep -q 'usbcore.autosuspend=-1' /etc/default/grub; then
+      ok "Already off at boot (kernel option is set)"
+    else
+      root sed -i 's/GRUB_CMDLINE_LINUX_DEFAULT="/&usbcore.autosuspend=-1 /' /etc/default/grub
+      if [ "$DRY_RUN" = 1 ] || grep -q 'usbcore.autosuspend=-1' /etc/default/grub; then
+        quiet "${SUDO[@]}" update-grub
+        NEED_REBOOT=1
+        ok "Kernel option added (takes effect after the reboot)"
+      else
+        warn "Couldn't find GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub. Add usbcore.autosuspend=-1 to it by hand."
+      fi
+    fi
+  else
+    warn "No GRUB on this machine. Add usbcore.autosuspend=-1 to the kernel command line yourself."
+  fi
+  if [ -e "$param" ]; then
+    if [ "$DRY_RUN" = 1 ]; then run tee "$param"; return; fi
+    echo -1 | "${SUDO[@]}" tee "$param" >/dev/null 2>&1 || true
+    if [ "$(cat "$param")" = -1 ]; then ok "Off right now too, no need to wait for the reboot"
+    else info "Couldn't change it while running; it turns off after the reboot"; fi
+  fi
+}
+
+step_pf_dir() {
+  step "Lab folder and Python automation"
+  as_user mkdir -p "$PF_DIR/shots"
+  if [ -f "$PF_DIR/phones.csv" ]; then ok "Kept your phones.csv"
+  else echo "label,serial,hub_port,notes" | write_file "$PF_DIR/phones.csv" 644 "$PF_USER:"; ok "Created $PF_DIR/phones.csv (pf-map fills it in)"; fi
+  if [ -f "$PF_DIR/run_all.py" ]; then ok "Kept your run_all.py"
+  else write_file "$PF_DIR/run_all.py" 644 "$PF_USER:" < "$(src host/pf/run_all.py)"; ok "Added the example job $PF_DIR/run_all.py"; fi
+  if [ ! -x "$PF_DIR/venv/bin/python" ]; then as_user python3 -m venv "$PF_DIR/venv"; fi
+  if [ "$(id -un)" = "$PF_USER" ]; then quiet "$PF_DIR/venv/bin/pip" install -U pip uiautomator2 adbutils
+  else quiet sudo -u "$PF_USER" -H "$PF_DIR/venv/bin/pip" install -U pip uiautomator2 adbutils; fi
+  ok "Python env $PF_DIR/venv with uiautomator2 and adbutils"
+}
+
+step_commands() {
+  step "pf-* commands, settings and services"
+  local f
+  for f in "$SRC_DIR"/host/bin/pf-*; do f=$(basename "$f"); root ln -sf "$INSTALL_DIR/host/bin/$f" "/usr/local/bin/$f"; done
+  ok "Commands: pf-status, pf-map, pf-configure, pf-health, pf-run, pf-reboot-all"
+
+  if [ -f "$CONF" ]; then
+    ok "Kept your settings in $CONF"
+  else
+    write_file "$CONF" 644 root:root <<EOF
+# PhoneBotFarm settings, read by the pf-* commands.
+PF_USER=$PF_USER
+PF_DIR=$PF_DIR
+PF_EXPECTED=$EXPECTED
+# Battery temperature limits in °C (guide: check at 40, unplug at 45).
+PF_TEMP_WARN=40
+PF_TEMP_UNPLUG=45
+# Webhook for pf-health alerts (n8n, a Telegram bot relay, ...). It gets a POST
+# with a form field "text". Leave empty for no alerts.
+ALERT_URL=""
+EOF
+    ok "Settings saved in $CONF"
+  fi
+  if [ -n "$ALERT_URL_ARG" ]; then
+    root sed -i "s|^ALERT_URL=.*|ALERT_URL=\"$ALERT_URL_ARG\"|" "$CONF"; ok "Alert webhook set"
+  fi
+
+  if [ "$HAS_SYSTEMD" != 1 ]; then
+    warn "systemd isn't running here, so the adb service and the 10-minute health check weren't set up."
+    return
+  fi
+  write_file /etc/systemd/system/adb.service 644 root:root <<EOF
+[Unit]
+Description=adb server for PhoneBotFarm
+After=network.target
+
+[Service]
+Type=forking
+User=$PF_USER
+ExecStart=/opt/platform-tools/adb start-server
+ExecStop=/opt/platform-tools/adb kill-server
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  write_file /etc/systemd/system/pf-health.service 644 root:root <<EOF
+[Unit]
+Description=PhoneBotFarm health check (battery level and temperature)
+After=adb.service
+
+[Service]
+Type=oneshot
+User=$PF_USER
+ExecStart=/usr/local/bin/pf-health
+EOF
+  write_file /etc/systemd/system/pf-health.timer 644 root:root <<'EOF'
+[Unit]
+Description=Run the PhoneBotFarm health check every 10 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target
+EOF
+  root systemctl daemon-reload
+  root systemctl enable -q --now adb.service pf-health.timer
+  ok "adb starts at boot; health check runs every 10 minutes (log: $PF_DIR/health.csv)"
+}
+
+step_tailscale() {
+  step "Tailscale (remote access without opening ports)"
+  if [ "$DO_TAILSCALE" != 1 ]; then info "Skipped (--no-tailscale)"; return; fi
+  if have tailscale; then ok "Already installed"
+  elif [ "$DRY_RUN" = 1 ]; then run "curl -fsSL https://tailscale.com/install.sh | sh"
+  else quiet bash -o pipefail -c "curl -fsSL https://tailscale.com/install.sh | ${SUDO[*]} sh"; ok "Installed"; fi
+  if [ -n "$TS_AUTHKEY" ]; then
+    root tailscale up --authkey "$TS_AUTHKEY"; ok "Joined your tailnet"
+  elif [ "$DRY_RUN" != 1 ] && tailscale status >/dev/null 2>&1; then
+    ok "Connected as $( { tailscale ip -4 2>/dev/null || true; } | head -1)"
+  else
+    info "To connect it, run: sudo tailscale up   (then open the link it prints)"
+  fi
+}
+
+step_stf() {
+  step "Docker and the STF web dashboard"
+  if [ "$DO_STF" != 1 ]; then info "Skipped (--no-stf)"; return; fi
+  if have docker; then ok "Docker already installed"
+  elif [ "$DRY_RUN" = 1 ]; then run "curl -fsSL https://get.docker.com | sh"
+  else quiet bash -o pipefail -c "curl -fsSL https://get.docker.com | ${SUDO[*]} sh"; ok "Docker installed"; fi
+  if [ "$DRY_RUN" != 1 ] && ! docker compose version >/dev/null 2>&1; then
+    apt_get install docker-compose-plugin || apt_get install docker-compose-v2
+  fi
+  root usermod -aG docker "$PF_USER"; NEED_RELOGIN=1
+
+  local ip=${STF_IP:-$(lan_ip)} dir="$PF_HOME/stf"
+  [ -n "$ip" ] || { ip=127.0.0.1; warn "Couldn't find this host's LAN IP. Re-run with --stf-ip IP."; }
+  if [ -f "$dir/docker-compose.yml" ] && [ -z "$STF_IP" ]; then
+    ok "Kept your $dir/docker-compose.yml"
+    ip=$(awk '/--public-ip/ { print $NF }' "$dir/docker-compose.yml")
+  else
+    sed "s/__PUBLIC_IP__/$ip/g" "$(src host/stf/docker-compose.yml)" | write_file "$dir/docker-compose.yml" 644 "$PF_USER:"
+    ok "Wrote $dir/docker-compose.yml for $ip"
+  fi
+  if [ "$DRY_RUN" = 1 ]; then run docker compose up -d; STF_URL="http://$ip:7100"; return; fi
+  if ! "${SUDO[@]}" docker info >/dev/null 2>&1; then
+    warn "Docker isn't running, so STF wasn't started. Start Docker, then: cd $dir && docker compose up -d"
+    return
+  fi
+  info "Starting STF (the first download is about 1 GB, give it a few minutes)..."
+  if (cd "$dir" && "${SUDO[@]}" docker compose up -d --quiet-pull >/dev/null 2>&1); then
+    STF_URL="http://$ip:7100"; ok "STF running: $STF_URL (sign in with any name and email)"
+  else
+    warn "STF didn't start. See: cd $dir && sudo docker compose logs stf"
+  fi
+  info "Keep port 7100 on your LAN or Tailscale only. Never port-forward it."
+}
+
+step_check() {
+  step "Checking the install"
+  [ "$DRY_RUN" = 1 ] && { info "Skipped in a dry run"; return; }
+  local adbv param=/sys/module/usbcore/parameters/autosuspend n
+  adbv=$( { /usr/local/bin/adb version 2>/dev/null || true; } | awk '/^Version/ { print $2 }')
+  [ -n "$adbv" ] && ok "adb $adbv" || warn "adb doesn't run"
+  if [ -e "$param" ]; then
+    [ "$(cat "$param")" = -1 ] && ok "USB autosuspend off" || info "USB autosuspend turns off after the reboot"
+  fi
+  if [ "$HAS_SYSTEMD" = 1 ]; then
+    systemctl is-active -q adb && ok "adb service running" || warn "adb service isn't running: sudo systemctl status adb"
+    systemctl is-active -q pf-health.timer && ok "Health check timer on" || warn "Health check timer is off"
+  fi
+  "$PF_DIR/venv/bin/python" -c 'import uiautomator2' 2>/dev/null && ok "Python automation env works" || warn "Python env problem: $PF_DIR/venv"
+  n=$( { /usr/local/bin/adb devices 2>/dev/null || true; } | awk 'NR > 1 && $2 == "device"' | wc -l)
+  info "Phones connected and authorized right now: $n of $EXPECTED"
+}
+
+summary() {
+  printf '\n%sDone.%s ' "$B" "$N"
+  [ ${#WARNINGS[@]} -eq 0 ] && echo "No problems." || { echo "${#WARNINGS[@]} thing(s) to look at:"; for w in "${WARNINGS[@]}"; do printf '   %s!%s  %s\n' "$Y" "$N" "$w"; done; }
+  cat <<EOF
+
+${B}Next steps${N}
+  1. Reboot (or log out and back in) so the USB and group changes apply.
+  2. On each phone, do guide section 7.1 by hand: Battery protection 80%, no
+     screen lock, Developer options, USB debugging + "Disable adb authorization
+     timeout", auto updates off. Plug it in and tap "Always allow".
+  3. pf-map         match serials to hub ports (writes ~/pf/phones.csv)
+  4. pf-configure   apply animations off, dark mode, 2-minute timeout to all
+  5. pf-status      every phone should say "device"
+EOF
+  [ -n "${STF_URL:-}" ] && echo "  Dashboard:     ${STF_URL}"
+  echo "  Settings:      $CONF"
+  echo "  Logs:          $LOG (summary), $LOG.detail (full command output)"
+}
+
+finish() {
+  [ "$DRY_RUN" = 1 ] && return
+  if [ "$NEED_REBOOT" = 1 ] || [ "$NEED_RELOGIN" = 1 ]; then
+    case "$REBOOT" in
+      yes) echo; echo "Rebooting in 5 seconds..."; sleep 5; root systemctl reboot ;;
+      ask) if has_tty && [ "$ASSUME_YES" != 1 ] && ask "Reboot now?" y; then root systemctl reboot; fi ;;
+    esac
+  fi
+}
+
+main() {
+  parse_args "$@"
+  if [ "$DRY_RUN" != 1 ]; then : > "$LOG"; : > "$LOG.detail"; exec > >(tee -a "$LOG") 2>&1; fi
+  trap 'on_err $LINENO' ERR
+  preflight
+  step_packages
+  step_source
+  step_adb
+  step_usb
+  step_pf_dir
+  step_commands
+  step_tailscale
+  step_stf
+  step_check
+  summary
+  finish
+}
+
+main "$@"
