@@ -42,9 +42,32 @@ case "$1" in
       "shell wm size") printf 'Physical size: 1080x2340\r\n' ;;
       shell\ input\ *|shell\ settings\ put*|"shell cmd uimode night yes"|reboot)
         echo "$s $*" >> "$F/log" ;;
+      "shell dumpsys package "*)
+        # Installed apps live in $F/pkgs/SERIAL/PACKAGE as "versionCode versionName".
+        f="$F/pkgs/$s/$4"
+        if [ -f "$f" ]; then
+          read -r code name < "$f"
+          printf 'Packages:\r\n  Package [%s] (1a2b3c4):\r\n    userId=10234\r\n    versionCode=%s minSdk=24 targetSdk=35\r\n    versionName=%s\r\n' "$4" "$code" "$name"
+        else
+          printf 'Dexopt state:\r\n  Unable to find package: %s\r\n' "$4"
+        fi ;;
       install\ *)
         echo "$s $*" >> "$F/log"
-        echo "Performing Streamed Install"; echo "Success" ;;
+        apk="${*: -1}"
+        echo "Performing Streamed Install"
+        # $F/install-fail/SERIAL makes installs on that phone fail with its text.
+        if [ -f "$F/install-fail/$s" ]; then echo "adb: failed to install $apk: $(cat "$F/install-fail/$s")" >&2; exit 1; fi
+        # Test APKs carry fake-info.txt: "package versionCode versionName".
+        info=$(python3 -c 'import sys, zipfile; print(zipfile.ZipFile(sys.argv[1]).read("fake-info.txt").decode())' "$apk" 2>/dev/null)
+        if [ -n "$info" ]; then
+          read -r pkg code name <<<"$info"
+          mkdir -p "$F/pkgs/$s"; echo "$code $name" > "$F/pkgs/$s/$pkg"
+        fi
+        echo "Success" ;;
+      uninstall\ *)
+        echo "$s $*" >> "$F/log"
+        if [ -f "$F/pkgs/$s/$2" ]; then rm "$F/pkgs/$s/$2"; echo "Success"
+        else echo "Failure [DELETE_FAILED_INTERNAL_ERROR]"; exit 1; fi ;;
       *) echo "fake adb: unhandled: $*" >&2; exit 1 ;;
     esac ;;
   *) echo "fake adb: unhandled: $*" >&2; exit 1 ;;

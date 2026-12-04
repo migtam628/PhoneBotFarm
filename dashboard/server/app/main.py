@@ -5,6 +5,7 @@ the pf-dashboard service).
 """
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -14,8 +15,8 @@ from pydantic import BaseModel
 
 from . import auth
 from .config import VERSION, WEB_DIST
-from .routes import other, phones as phone_routes
-from .services import adb, jobs, mapping, power
+from .routes import apps as app_routes, other, phones as phone_routes
+from .services import adb, apps, jobs, mapping, power
 
 
 @asynccontextmanager
@@ -25,7 +26,11 @@ async def lifespan(_app: FastAPI):
         await adb.start_server()  # so later adb calls never have to start it themselves
     except adb.AdbError:
         pass  # shown on the Phones and Host pages instead
+    updates = asyncio.create_task(apps.run_forever())  # automatic app installs
     yield
+    updates.cancel()
+    for t in apps._tasks.values():
+        t.cancel()
     await mapping.cancel()
 
 
@@ -92,7 +97,7 @@ async def logout():
     return resp
 
 
-for r in (phone_routes.router, other.router):
+for r in (phone_routes.router, other.router, app_routes.router):
     app.include_router(r, dependencies=[Depends(auth.require_auth)])
 
 

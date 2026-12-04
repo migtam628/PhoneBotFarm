@@ -193,7 +193,8 @@ export function ago(ts: number | null | undefined): string {
   if (s < 60) return "just now";
   if (s < 3600) return `${Math.floor(s / 60)} min ago`;
   if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
-  return `${Math.floor(s / 86400)} days ago`;
+  const d = Math.floor(s / 86400);
+  return `${d} ${d === 1 ? "day" : "days"} ago`;
 }
 
 export function bytes(n: number | undefined): string {
@@ -216,4 +217,56 @@ export function duration(sec: number | null | undefined): string {
   if (h) return `${h} h ${m} min`;
   if (m) return `${m} min ${Math.floor(sec % 60)} s`;
   return `${Math.max(1, Math.round(sec))} s`;
+}
+
+export interface AppBuild {
+  file: string;
+  package: string;
+  version_code: number | null;
+  version_name: string | null;
+  label: string;
+  sha256: string;
+  size: number;
+  fetched: number;
+  origin: string;
+  release?: string;
+  asset?: string;
+  published?: string | null;
+}
+
+export type AppPhoneState = "" | "current" | "installing" | "failed" | "waiting" | "newer";
+
+export interface AppPhone {
+  serial: string;
+  label: string;
+  phone_state: PhoneState;
+  busy: boolean;
+  state: AppPhoneState;
+  version: string;
+  message: string;
+  at: number | null;
+}
+
+export interface AppSource {
+  name: string;
+  source: "github" | "url" | "upload";
+  repo: string;
+  asset: string;
+  prereleases: boolean;
+  url: string;
+  auto: boolean;
+}
+
+export interface LabApp extends AppSource {
+  id: string;
+  current: AppBuild | null;
+  check: { at: number | null; ok: boolean | null; message: string | null };
+  activity: string;
+  phones: AppPhone[];
+}
+
+export interface AppsData {
+  apps: LabApp[];
+  poll_minutes: number;
+  has_token: boolean;
 }

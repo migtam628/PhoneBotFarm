@@ -197,7 +197,60 @@ def build_lab(root: Path) -> dict[str, str]:
     conf = root / "phonebotfarm.conf"
     conf.write_text(f'PF_USER="labuser"\nPF_DIR="{pf}"\nPF_EXPECTED="10"\nPF_TEMP_WARN="40"\nPF_TEMP_UNPLUG="45"\n'
                     'ALERT_URL="https://ntfy.sh/mt-lab-alerts"\n')
-    return {"FAKE": str(fake), "ADB": str(adb), "PF_CONF": str(conf), "PF_STATE_DIR": str(state)}
+    seed_apps(state, fake)
+    # No automatic app checks: the example repo is made up and the demo stays offline.
+    return {"FAKE": str(fake), "ADB": str(adb), "PF_CONF": str(conf), "PF_STATE_DIR": str(state),
+            "PF_APPS_TICK": "0"}
+
+
+def seed_apps(state: Path, fake: Path) -> None:
+    """Two example apps: one from GitHub releases with a mix of phone states, one uploaded."""
+    sys.path.insert(0, str(SERVER / "tests"))
+    from fakeapk import make_apk
+
+    now = time.time()
+    serials = [s for s, *_ in LAB]
+    examples = [
+        ("mt-tech-technician", "MT Tech technician", "com.mttech.tech", 240, "2.4.0",
+         {"source": "github", "repo": "migtam628/mt-tech-app", "asset": "*-release.apk"},
+         {"origin": "GitHub release v2.4.0", "release": "v2.4.0", "asset": "tech-2.4.0-release.apk"},
+         {"at": now - 140, "ok": True, "message": "No new build. Newest is v2.4.0, 2.4.0 (240)."}),
+        ("mt-tech-client", "MT Tech client", "com.mttech.client", 182, "1.8.2",
+         {"source": "upload"}, {"origin": "Uploaded client-1.8.2.apk"}, {}),
+    ]
+    apps = []
+    for i, (app_id, name, pkg, code, ver, src, extra, check) in enumerate(examples):
+        folder = state / "apps" / app_id
+        folder.mkdir(parents=True)
+        data = make_apk(pkg, code, ver)
+        sha = __import__("hashlib").sha256(data).hexdigest()
+        file = f"{code}-{sha[:12]}.apk"
+        (folder / file).write_bytes(data)
+        label = f"{ver} ({code})"
+        phones = {}
+        for n, s in enumerate(serials):
+            if s in MISSING:
+                continue
+            have = label
+            rec = {"state": "current", "version": label, "sha": sha, "message": "", "at": now - 3600 - n * 40}
+            if i == 0 and n == 3:  # the warm phone is running a job
+                have = "2.3.1 (231)"
+                rec = {"state": "waiting", "version": have, "message": "Busy with a job. Installs when it's free.", "at": now - 60}
+            elif i == 0 and n == 6:
+                have = "2.4.0-debug (240)"
+                rec = {"state": "failed", "version": have, "fail_sha": sha, "tries": 3, "at": now - 900,
+                       "message": "INSTALL_FAILED_UPDATE_INCOMPATIBLE: The phone has this app signed with a "
+                                  "different key (a debug build, for example). Use Uninstall and install to replace it."}
+            phones[s] = rec
+            ver_name, ver_code = have.split(" (")[0], have.split("(")[1].rstrip(")")
+            (fake / "pkgs" / s).mkdir(parents=True, exist_ok=True)
+            (fake / "pkgs" / s / pkg).write_text(f"{ver_code} {ver_name}\n")
+        apps.append({"id": app_id, "name": name, "repo": "", "asset": "", "prereleases": False, "url": "",
+                     "auto": True, **src, "check": check, "phones": phones, "created": now - 86400 * 3,
+                     "current": {"file": file, "package": pkg, "version_code": code, "version_name": ver,
+                                 "label": label, "sha256": sha, "size": len(data) + 18_400_000 * (2 - i),
+                                 "fetched": now - 3600 * (5 + 20 * i), **extra}})
+    (state / "apps" / "apps.json").write_text(json.dumps({"apps": apps, "poll_minutes": 5}, indent=1))
 
 
 def simulate_host() -> None:

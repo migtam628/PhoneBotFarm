@@ -108,7 +108,24 @@ def list_jobs() -> list[dict]:
 
 
 def busy_serials() -> set[str]:
-    return {s for j in _load() if j["status"] == "running" for s in j["serials"]}
+    """Phones a running job or the dashboard itself (an app install) is using."""
+    return {s for j in _load() if j["status"] == "running" for s in j["serials"]} | set(_held)
+
+
+# Phones the dashboard holds for a short task of its own, such as installing an app update.
+_held: dict[str, str] = {}
+
+
+def hold(serial: str, why: str) -> bool:
+    """Reserve a phone so no job starts on it. False if it's already busy."""
+    if serial in busy_serials():
+        return False
+    _held[serial] = why
+    return True
+
+
+def release(serial: str) -> None:
+    _held.pop(serial, None)
 
 
 async def start(script: str, serials: list[str]) -> dict:
@@ -132,6 +149,10 @@ async def start(script: str, serials: list[str]) -> dict:
     if clash:
         names = {r["serial"]: r["label"] for r in phones.read_csv()}
         labels = ", ".join(sorted(names.get(x, x) for x in clash))
+        held = sorted(clash & set(_held))
+        if held:
+            raise JobError(f"{', '.join(names.get(x, x) for x in held)} is {_held[held[0]]}. "
+                           "Try again in a minute.")
         if all_phones:
             raise JobError(f"{script} runs on every phone (it doesn't read PF_SERIALS), and {labels} "
                            "is busy with another job. Wait for it to finish, or update the script.")
