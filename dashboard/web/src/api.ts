@@ -50,12 +50,16 @@ export interface Job {
   started: number;
   ended: number | null;
   exit_code: number | null;
+  /** The script doesn't read PF_SERIALS, so it ran on every phone. */
+  all_phones?: boolean;
 }
 
 export interface Script {
   name: string;
   size: number;
   modified: number;
+  /** Reads PF_SERIALS, so it can run on just the phones you pick. */
+  picks_phones: boolean;
 }
 
 export interface MappingState {

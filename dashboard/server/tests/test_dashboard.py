@@ -162,7 +162,7 @@ def test_jobs_run_log_and_one_job_per_phone(client, lab):
     assert done["job"]["status"] == "ok"
     assert "phones: R58X0001AAA,R58X0002BBB" in done["text"]
 
-    slow = b"import time\nprint('working', flush=True)\ntime.sleep(30)\n"
+    slow = b"import os, time\nprint('working on', os.environ['PF_SERIALS'], flush=True)\ntime.sleep(30)\n"
     client.post("/api/scripts", files={"file": ("slow.py", slow, "text/x-python")})
     j1 = client.post("/api/jobs", json={"script": "slow.py", "serials": ["PF-01"]}).json()
     clash = client.post("/api/jobs", json={"script": "check.py", "serials": ["PF-01", "PF-02"]})
@@ -291,3 +291,108 @@ def test_restart_adb_does_not_hang(client, monkeypatch):
     r = client.post("/api/host/restart-adb")
     assert r.status_code == 200, r.text
     assert time.time() - t < 8
+
+
+# ---------- review fixes ----------
+def test_tap_on_a_landscape_picture(client, lab):
+    """Taps are fractions of the picture the user clicked; a landscape picture means landscape pixels."""
+    # Our cached size is portrait (1080x2340), but the user clicked a landscape frame.
+    client.get("/api/phones/PF-02/thumb.jpg?max_age=0")
+    client.post("/api/phones/PF-02/input", json={"kind": "tap", "x": 0.25, "y": 0.5, "landscape": True})
+    assert "R58X0002BBB shell input tap 585 540" in lab["log"].read_text()
+    # A screenshot that is itself landscape sets the size directly.
+    Image.new("RGB", (2340, 1080), (10, 10, 10)).save(lab["fake"] / "screens" / "R58X0002BBB.png")
+    r = client.get("/api/phones/PF-02/screen.jpg?w=540")
+    assert Image.open(io.BytesIO(r.content)).size == (540, 249)
+    client.post("/api/phones/PF-02/input", json={"kind": "tap", "x": 1, "y": 1})
+    assert "R58X0002BBB shell input tap 2339 1079" in lab["log"].read_text()
+    (lab["fake"] / "screens" / "R58X0002BBB.png").unlink()
+
+
+def _run(client, name, code, serials):
+    client.post("/api/scripts", files={"file": (name, code, "text/x-python")}, data={"overwrite": "true"})
+    return client.post("/api/jobs", json={"script": name, "serials": serials})
+
+
+def _finished(client, job_id):
+    return wait_for(lambda: (j := client.get(f"/api/jobs/{job_id}/log").json())["job"]["status"] != "running" and j)
+
+
+def test_script_without_pf_serials_claims_every_phone(client, lab):
+    """An old run_all.py ignores PF_SERIALS, so the dashboard must not pretend it runs on a subset."""
+    old = b"import time\nprint('all phones', flush=True)\ntime.sleep(30)\n"
+    scripts = {s["name"]: s for s in client.get("/api/jobs").json()["scripts"]}
+    r = _run(client, "legacy.py", old, ["PF-01"])
+    assert r.status_code == 200, r.text
+    job = r.json()
+    assert job["all_phones"] is True
+    assert {"R58X0001AAA", "R58X0002BBB", "R58X0004DDD", "R58X0005EEE"} <= set(job["serials"])
+    scripts = {s["name"]: s for s in client.get("/api/jobs").json()["scripts"]}
+    assert scripts["legacy.py"]["picks_phones"] is False
+    # Every phone is now busy, so a job on PF-02 alone is refused.
+    clash = _run(client, "picky.py", b"import os\nprint(os.environ['PF_SERIALS'])\n", ["PF-02"])
+    assert clash.status_code == 400 and "PF-02" in clash.json()["detail"]
+    client.post(f"/api/jobs/{job['id']}/stop")
+    _finished(client, job["id"])
+    # With the phones free, the script that reads PF_SERIALS runs on just PF-02.
+    ok = _run(client, "picky.py", b"import os\nprint(os.environ['PF_SERIALS'])\n", ["PF-02"]).json()
+    assert ok["all_phones"] is False and ok["serials"] == ["R58X0002BBB"]
+    _finished(client, ok["id"])
+
+
+def _alive(pid: int) -> bool:
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except FileNotFoundError:
+        return False
+
+
+def test_stop_ends_processes_the_script_started(client, lab, tmp_path):
+    pidfile = tmp_path / "child.pid"
+    code = (b"import os, subprocess, sys, time\n"
+            b"# PF_SERIALS\n"
+            b"child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+            b"open(" + repr(str(pidfile)).encode() + b", 'w').write(str(child.pid))\n"
+            b"print('started', child.pid, flush=True)\n"
+            b"child.wait()\n")
+    job = _run(client, "spawner.py", code, ["PF-01"]).json()
+    wait_for(lambda: pidfile.exists() and pidfile.read_text())
+    child = int(pidfile.read_text())
+    assert _alive(child)
+    assert client.post(f"/api/jobs/{job['id']}/stop").status_code == 200
+    done = _finished(client, job["id"])
+    assert done["job"]["status"] == "stopped"
+    assert not _alive(child), "the child process outlived Stop"
+    assert "[dashboard] Stop requested." in done["text"]
+
+
+def test_leftover_processes_are_ended_before_phones_are_freed(client, lab, tmp_path):
+    pidfile = tmp_path / "orphan.pid"
+    code = (b"import subprocess, sys\n# PF_SERIALS\n"
+            b"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+            b"open(" + repr(str(pidfile)).encode() + b", 'w').write(str(p.pid))\n")
+    job = _run(client, "orphan.py", code, ["PF-01"]).json()
+    done = _finished(client, job["id"])
+    assert done["job"]["status"] == "ok"
+    assert not _alive(int(pidfile.read_text()))
+    assert "left running" in client.get(f"/api/jobs/{job['id']}/log").json()["text"]
+
+
+def test_long_log_is_readable_to_the_end(client, lab):
+    code = b"# PF_SERIALS\nimport sys\nfor i in range(9000):\n    print(f'line {i:05d} ' + 'x' * 60)\nprint('THE END')\n"
+    job = _run(client, "chatty.py", code, ["PF-01"]).json()
+    _finished(client, job["id"])
+    first = client.get(f"/api/jobs/{job['id']}/log?offset=0").json()
+    assert first["more"] is True and first["size"] > 256 * 1024
+    # Reading on from each offset reaches the end even though the job has finished.
+    text, page = first["text"], first
+    while page["more"]:
+        page = client.get(f"/api/jobs/{job['id']}/log?offset={page['offset']}").json()
+        text += page["text"]
+    assert text.rstrip().endswith("THE END") and text.count("\n") >= 9000
+    # tail= starts near the end, which is what the log viewer opens with.
+    tail = client.get(f"/api/jobs/{job['id']}/log?offset=0&tail=1000").json()
+    assert tail["skipped"] > 0 and "THE END" in tail["text"] and tail["more"] is False
+    full = client.get(f"/api/jobs/{job['id']}/log.txt")
+    assert full.status_code == 200 and full.text.rstrip().endswith("THE END")

@@ -183,6 +183,9 @@ async def touch(serial: str, kind: str, body: dict) -> None:
         await adb.text(serial, str(body.get("text", ""))[:500])
         return
     w, h = await screen_size(serial)
+    landscape = body.get("landscape")
+    if landscape is not None and (w > h) != bool(landscape):
+        w, h = h, w  # the phone rotated since our last screenshot; trust the picture clicked on
 
     def px(fx, fy):
         return (round(min(max(float(fx), 0), 1) * (w - 1)), round(min(max(float(fy), 0), 1) * (h - 1)))

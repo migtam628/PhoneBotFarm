@@ -277,13 +277,31 @@ step_usb() {
   fi
 }
 
+# sha256 of example run_all.py files shipped by older versions of this installer, unchanged.
+OLD_EXAMPLES="54343d93f72740f587266cf261bab079490b5e317382147c2d29901ea85a592f"
+is_old_example() {
+  local h; h=$(sha256sum "$1" | cut -d' ' -f1)
+  case " $OLD_EXAMPLES " in *" $h "*) return 0 ;; esac
+  return 1
+}
+
 step_pf_dir() {
   step "Lab folder and Python automation"
   as_user mkdir -p "$PF_DIR/shots"
   if [ -f "$PF_DIR/phones.csv" ]; then ok "Kept your phones.csv"
   else echo "label,serial,hub_port,notes" | write_file "$PF_DIR/phones.csv" 644 "$PF_USER:"; ok "Created $PF_DIR/phones.csv (pf-map fills it in)"; fi
-  if [ -f "$PF_DIR/run_all.py" ]; then ok "Kept your run_all.py"
-  else write_file "$PF_DIR/run_all.py" 644 "$PF_USER:" < "$(src host/pf/run_all.py)"; ok "Added the example job $PF_DIR/run_all.py"; fi
+  if [ ! -f "$PF_DIR/run_all.py" ]; then
+    write_file "$PF_DIR/run_all.py" 644 "$PF_USER:" < "$(src host/pf/run_all.py)"; ok "Added the example job $PF_DIR/run_all.py"
+  elif is_old_example "$PF_DIR/run_all.py"; then
+    # An unchanged copy of an older example: update it so the dashboard can run it on chosen phones.
+    as_user cp -p "$PF_DIR/run_all.py" "$PF_DIR/run_all.py.old"
+    write_file "$PF_DIR/run_all.py" 644 "$PF_USER:" < "$(src host/pf/run_all.py)"
+    ok "Updated the example run_all.py (it now runs only on the phones you pick; old copy in run_all.py.old)"
+  elif grep -q PF_SERIALS "$PF_DIR/run_all.py"; then ok "Kept your run_all.py"
+  else
+    ok "Kept your run_all.py"
+    warn "Your run_all.py doesn't read PF_SERIALS, so the dashboard runs it on every phone. host/pf/run_all.py in the PhoneBotFarm repo shows how to pick phones."
+  fi
   if [ ! -x "$PF_DIR/venv/bin/python" ]; then as_user python3 -m venv "$PF_DIR/venv"; fi
   if [ "$(id -un)" = "$PF_USER" ]; then quiet "$PF_DIR/venv/bin/pip" install -U pip uiautomator2 adbutils
   else quiet sudo -u "$PF_USER" -H "$PF_DIR/venv/bin/pip" install -U pip uiautomator2 adbutils; fi
