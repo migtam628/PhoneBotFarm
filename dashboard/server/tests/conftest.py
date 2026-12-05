@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import shutil
 import stat
 import sys
@@ -51,7 +55,7 @@ def _setup() -> None:
     CONF.write_text(f'# test conf\nPF_USER=tester\nPF_DIR={PF_DIR}\nPF_EXPECTED=4\n'
                     'PF_TEMP_WARN=40\nPF_TEMP_UNPLUG=45\nALERT_URL=""\n')
     os.environ.update(FAKE=str(FAKE), ADB=str(adb), PF_CONF=str(CONF), PF_STATE_DIR=str(STATE),
-                      PF_WEB_DIST=str(ROOT / "no-dist"), PF_APPS_TICK="0", PF_MAESTRO=str(maestro),
+                      PF_WEB_DIST=str(ROOT / "no-dist"), PF_APPS_TICK="0", PF_SCHEDULE_TICK="0", PF_MAESTRO=str(maestro),
                       NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost")
 
 
@@ -62,7 +66,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app import auth  # noqa: E402
 from app.main import app  # noqa: E402
-from app.services import apps, jobs, phones, uitests  # noqa: E402
+from app.services import apps, jobs, phones, schedules, uitests  # noqa: E402
 
 PASSWORD = "correct horse battery"
 
@@ -74,9 +78,9 @@ def lab():
     for f in (FAKE / "unplugged").iterdir():
         f.unlink()
     for d in (FAKE / "pkgs", FAKE / "install-fail", STATE / "apps", FAKE / "rec", FAKE / "maestro-fail",
-              FAKE / "maestro-crash", STATE / "tests", PF_DIR / "flows"):
+              FAKE / "maestro-crash", STATE / "tests", PF_DIR / "flows", STATE / "jobs"):
         shutil.rmtree(d, ignore_errors=True)
-    for f in (FAKE / "maestro-hang", FAKE / "maestro-calls.jsonl"):
+    for f in (FAKE / "maestro-hang", FAKE / "maestro-calls.jsonl", STATE / "schedules.json"):
         f.unlink(missing_ok=True)
     jobs._held.clear()
     log = FAKE / "log"
@@ -99,6 +103,7 @@ def client(lab):
         yield c
         c.portal.call(apps.wait_idle)  # let background installs and test runs finish on this loop
         c.portal.call(uitests.wait_idle)
+        c.portal.call(schedules.wait_idle)
 
 
 @pytest.fixture()
@@ -107,3 +112,37 @@ def anon(lab):
     auth.set_password(PASSWORD)
     with TestClient(app) as c:
         yield c
+
+
+@pytest.fixture()
+def alerts(lab):
+    """Point ALERT_URL at a tiny local webhook. Yields a function that returns the alert
+    texts received so far (waiting briefly for at least `n`)."""
+    hits: list[str] = []
+
+    class Hook(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+            hits.append(urllib.parse.parse_qs(body)["text"][0])
+            self.send_response(200)
+            self.end_headers()
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Hook)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    conf = lab["conf"].read_text()
+    lab["conf"].write_text(conf.replace('ALERT_URL=""', f'ALERT_URL="http://127.0.0.1:{srv.server_address[1]}/hook"'))
+
+    def received(n: int = 1, wait: float = 5.0) -> list[str]:
+        end = time.time() + wait
+        while len(hits) < n and time.time() < end:
+            time.sleep(0.05)
+        return list(hits)
+
+    try:
+        yield received
+    finally:
+        lab["conf"].write_text(conf)
+        srv.shutdown()

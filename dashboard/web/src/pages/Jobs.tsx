@@ -17,6 +17,7 @@ import {
   Tape,
   useAction,
 } from "../components/ui";
+import Schedules from "../components/Schedules";
 
 const STATUS: Record<Job["status"], { text: string; color: string }> = {
   running: { text: "Running", color: "var(--color-cobalt)" },
@@ -204,163 +205,174 @@ export default function JobsPage() {
     <div>
       <PageHead title="Jobs" />
       <ErrorLine text={error} />
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
-        <Section title="Run a script">
-          {scripts.length ? (
-            <>
-              <label className="mb-1 block font-medium" htmlFor="script">
-                Script
-              </label>
-              <div className="mb-4 flex gap-2">
-                <select
-                  id="script"
-                  className="field"
-                  value={script}
-                  onChange={(e) => setScript(e.target.value)}
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
+        <div className="grid content-start gap-5">
+          <Section title="Run a script">
+            {scripts.length ? (
+              <>
+                <label className="mb-1 block font-medium" htmlFor="script">
+                  Script
+                </label>
+                <div className="mb-4 flex gap-2">
+                  <select
+                    id="script"
+                    className="field"
+                    value={script}
+                    onChange={(e) => setScript(e.target.value)}
+                  >
+                    {scripts.map((s) => (
+                      <option key={s.name}>{s.name}</option>
+                    ))}
+                  </select>
+                  <button
+                    className="btn"
+                    disabled={!script}
+                    onClick={() =>
+                      run(
+                        "view",
+                        () =>
+                          api<{ name: string; text: string }>(
+                            `/api/scripts/${script}`,
+                          ),
+                        () => undefined,
+                      ).then((r) => r && setShowScript(r))
+                    }
+                  >
+                    View
+                  </button>
+                </div>
+                {everyPhone ? (
+                  <p className="mb-4 rounded-md border border-warn/40 bg-white px-3 py-2 text-[0.95rem]">
+                    <strong className="font-semibold">
+                      {script} runs on every phone.
+                    </strong>{" "}
+                    It doesn't read <code>PF_SERIALS</code>, so it can't be
+                    limited to some phones, and it waits until no other job is
+                    running on any of them. To pick phones, read{" "}
+                    <code>PF_SERIALS</code> in the script (the example{" "}
+                    <code>run_all.py</code> shows how).
+                  </p>
+                ) : (
+                  <>
+                    <div className="mb-1 flex items-center justify-between">
+                      <span className="font-medium">Phones</span>
+                      <span className="flex gap-2">
+                        <button
+                          className="btn small"
+                          onClick={() =>
+                            setChosen(
+                              new Set(
+                                phones
+                                  .filter((p) => !p.busy)
+                                  .map((p) => p.serial),
+                              ),
+                            )
+                          }
+                        >
+                          All free
+                        </button>
+                        <button
+                          className="btn small"
+                          onClick={() => setChosen(new Set())}
+                        >
+                          None
+                        </button>
+                      </span>
+                    </div>
+                    <div className="mb-2 flex flex-wrap gap-2">
+                      {phones.map((p) => (
+                        <label
+                          key={p.serial}
+                          className={`flex cursor-pointer items-center gap-2 rounded-md border-2 px-2 py-1 ${chosen.has(p.serial) ? "border-cobalt bg-white" : "border-line"} ${p.busy ? "opacity-50" : ""}`}
+                          title={p.busy ? "Already running a job" : undefined}
+                        >
+                          <input
+                            type="checkbox"
+                            className="accent-[var(--color-cobalt)]"
+                            checked={chosen.has(p.serial)}
+                            onChange={() => toggle(p.serial)}
+                            disabled={p.busy}
+                          />
+                          <Tape phone={p} size="sm" />
+                        </label>
+                      ))}
+                    </div>
+                    <p className="mb-4 text-[0.9rem] text-muted">
+                      {chosen.size
+                        ? `${chosen.size} picked.`
+                        : "None picked: the job runs on every ready phone."}{" "}
+                      The script gets them in <code>PF_SERIALS</code>. Each
+                      phone runs one job at a time.
+                    </p>
+                  </>
+                )}
+                <button
+                  className="btn primary"
+                  disabled={!script || !!busy}
+                  onClick={start}
                 >
-                  {scripts.map((s) => (
-                    <option key={s.name}>{s.name}</option>
-                  ))}
-                </select>
+                  Run {script || "script"}
+                </button>
+              </>
+            ) : (
+              <p className="text-muted">
+                No scripts in {data?.pf_dir ?? "~/pf"} yet. Upload one below.
+              </p>
+            )}
+
+            <div className="mt-6 border-t border-line pt-4">
+              <h3 className="mb-2 font-semibold">Add a script</h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={file}
+                  type="file"
+                  accept=".py"
+                  className="field max-w-xs"
+                />
+                <label className="flex items-center gap-1.5 text-[0.95rem]">
+                  <input
+                    type="checkbox"
+                    checked={replace}
+                    onChange={(e) => setReplace(e.target.checked)}
+                  />{" "}
+                  Replace if it exists
+                </label>
                 <button
                   className="btn"
-                  disabled={!script}
-                  onClick={() =>
-                    run(
-                      "view",
-                      () =>
-                        api<{ name: string; text: string }>(
-                          `/api/scripts/${script}`,
-                        ),
-                      () => undefined,
-                    ).then((r) => r && setShowScript(r))
-                  }
+                  disabled={!!busy}
+                  onClick={async () => {
+                    const f = file.current?.files?.[0];
+                    if (!f) return;
+                    const form = new FormData();
+                    form.append("file", f);
+                    form.append("overwrite", String(replace));
+                    const r = await run(
+                      "upload",
+                      () => api<Script>("/api/scripts", { form }),
+                      (s) => `Added ${s.name}.`,
+                    );
+                    if (r) {
+                      if (file.current) file.current.value = "";
+                      setScript(r.name);
+                      reload();
+                    }
+                  }}
                 >
-                  View
+                  Upload
                 </button>
               </div>
-              {everyPhone ? (
-                <p className="mb-4 rounded-md border border-warn/40 bg-white px-3 py-2 text-[0.95rem]">
-                  <strong className="font-semibold">
-                    {script} runs on every phone.
-                  </strong>{" "}
-                  It doesn't read <code>PF_SERIALS</code>, so it can't be
-                  limited to some phones, and it waits until no other job is
-                  running on any of them. To pick phones, read{" "}
-                  <code>PF_SERIALS</code> in the script (the example{" "}
-                  <code>run_all.py</code> shows how).
-                </p>
-              ) : (
-                <>
-                  <div className="mb-1 flex items-center justify-between">
-                    <span className="font-medium">Phones</span>
-                    <span className="flex gap-2">
-                      <button
-                        className="btn small"
-                        onClick={() =>
-                          setChosen(
-                            new Set(
-                              phones
-                                .filter((p) => !p.busy)
-                                .map((p) => p.serial),
-                            ),
-                          )
-                        }
-                      >
-                        All free
-                      </button>
-                      <button
-                        className="btn small"
-                        onClick={() => setChosen(new Set())}
-                      >
-                        None
-                      </button>
-                    </span>
-                  </div>
-                  <div className="mb-2 flex flex-wrap gap-2">
-                    {phones.map((p) => (
-                      <label
-                        key={p.serial}
-                        className={`flex cursor-pointer items-center gap-2 rounded-md border-2 px-2 py-1 ${chosen.has(p.serial) ? "border-cobalt bg-white" : "border-line"} ${p.busy ? "opacity-50" : ""}`}
-                        title={p.busy ? "Already running a job" : undefined}
-                      >
-                        <input
-                          type="checkbox"
-                          className="accent-[var(--color-cobalt)]"
-                          checked={chosen.has(p.serial)}
-                          onChange={() => toggle(p.serial)}
-                          disabled={p.busy}
-                        />
-                        <Tape phone={p} size="sm" />
-                      </label>
-                    ))}
-                  </div>
-                  <p className="mb-4 text-[0.9rem] text-muted">
-                    {chosen.size
-                      ? `${chosen.size} picked.`
-                      : "None picked: the job runs on every ready phone."}{" "}
-                    The script gets them in <code>PF_SERIALS</code>. Each phone
-                    runs one job at a time.
-                  </p>
-                </>
-              )}
-              <button
-                className="btn primary"
-                disabled={!script || !!busy}
-                onClick={start}
-              >
-                Run {script || "script"}
-              </button>
-            </>
-          ) : (
-            <p className="text-muted">
-              No scripts in {data?.pf_dir ?? "~/pf"} yet. Upload one below.
-            </p>
-          )}
-
-          <div className="mt-6 border-t border-line pt-4">
-            <h3 className="mb-2 font-semibold">Add a script</h3>
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                ref={file}
-                type="file"
-                accept=".py"
-                className="field max-w-xs"
-              />
-              <label className="flex items-center gap-1.5 text-[0.95rem]">
-                <input
-                  type="checkbox"
-                  checked={replace}
-                  onChange={(e) => setReplace(e.target.checked)}
-                />{" "}
-                Replace if it exists
-              </label>
-              <button
-                className="btn"
-                disabled={!!busy}
-                onClick={async () => {
-                  const f = file.current?.files?.[0];
-                  if (!f) return;
-                  const form = new FormData();
-                  form.append("file", f);
-                  form.append("overwrite", String(replace));
-                  const r = await run(
-                    "upload",
-                    () => api<Script>("/api/scripts", { form }),
-                    (s) => `Added ${s.name}.`,
-                  );
-                  if (r) {
-                    if (file.current) file.current.value = "";
-                    setScript(r.name);
-                    reload();
-                  }
-                }}
-              >
-                Upload
-              </button>
             </div>
-          </div>
-        </Section>
+          </Section>
+          <Schedules
+            kind="job"
+            scripts={scripts}
+            onStarted={reload}
+            onOpenJob={(id) => {
+              const j = jobs.find((x) => x.id === id);
+              if (j) setViewing(j);
+            }}
+          />
+        </div>
 
         <Section title="History">
           {jobs.length ? (

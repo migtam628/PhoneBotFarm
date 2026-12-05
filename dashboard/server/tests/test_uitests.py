@@ -3,11 +3,9 @@ from __future__ import annotations
 
 import io
 import json
-import threading
 import time
 import urllib.parse
 import zipfile
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -57,32 +55,6 @@ def calls(lab):
 
 def adb_log(lab):
     return lab["log"].read_text().splitlines()
-
-
-@pytest.fixture()
-def hook():
-    """A tiny server standing in for the ALERT_URL webhook."""
-    hits = []
-
-    class H(BaseHTTPRequestHandler):
-        def log_message(self, *a):
-            pass
-
-        def do_POST(self):
-            hits.append(self.rfile.read(int(self.headers["Content-Length"])).decode())
-            self.send_response(200)
-            self.end_headers()
-
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    yield srv.server_address[1], hits
-    srv.shutdown()
-
-
-def with_alert(lab, port):
-    conf = lab["conf"].read_text()
-    lab["conf"].write_text(conf.replace('ALERT_URL=""', f'ALERT_URL="http://127.0.0.1:{port}/hook"'))
-    return conf
 
 
 def test_flows_upload_list_and_delete(client, lab):
@@ -153,45 +125,35 @@ def test_run_passes_on_every_ready_phone(client, lab):
     assert listed["running"] is False
 
 
-def test_failed_flow_keeps_video_screenshot_and_alerts(client, lab, hook):
-    port, hits = hook
-    conf = with_alert(lab, port)
-    try:
-        upload(client, "login.yaml", LOGIN)
-        upload(client, "open_job.yaml", JOB)
-        (lab["fake"] / "maestro-fail").mkdir()
-        (lab["fake"] / "maestro-fail" / "R58X0002BBB").write_text("Login\n")
-        r = client.post("/api/tests/runs", json={"serials": ["R58X0001AAA", "R58X0002BBB"]})
-        run = wait_run(client, r.json()["id"])
-        assert run["status"] == "failed"
-        assert run["phones"]["R58X0001AAA"]["status"] == "passed"
-        bad = run["phones"]["R58X0002BBB"]
-        assert bad["status"] == "failed"
-        assert bad["flows"][0] == {"name": "Login", "status": "failed", "time": 0.2,
-                                   "message": "Element not found: Text matching regex: Sign in"}
-        assert bad["flows"][1]["status"] == "passed"
-        assert bad["files"]["videos"] == ["video-1.mp4"]
-        (shot,) = bad["files"]["shots"]
-        assert shot.startswith("debug/screenshot-❌-") and shot.endswith("-(Login).png")
-        base = f"/api/tests/runs/{run['id']}/files/R58X0002BBB/"
-        r = client.get(base + urllib.parse.quote(shot))
-        assert r.status_code == 200 and r.headers["content-type"] == "image/png"
-        r = client.get(base + "video-1.mp4")
-        assert r.status_code == 200 and r.content.startswith(b"fake mp4")
-        r = client.get(base + "maestro.log")
-        assert "Element not found" in r.text and r.headers["content-type"].startswith("text/plain")
-        assert client.get(base + "..%2FR58X0001AAA%2Fmaestro.log").status_code == 404  # another phone's folder
-        with pytest.raises(uitests.NotFound):
-            uitests.file_path(run["id"], "R58X0002BBB", "../run.json")
-        assert run["message"] == "UI tests: 1 of 4 flows failed on 2 phones: Login on PF-02."
-        client.portal.call(uitests.wait_idle)
-        for _ in range(50):
-            if hits:
-                break
-            time.sleep(0.05)
-        assert [urllib.parse.parse_qs(h) for h in hits] == [{"text": ["Phone farm: " + run["message"]]}]
-    finally:
-        lab["conf"].write_text(conf)
+def test_failed_flow_keeps_video_screenshot_and_alerts(client, lab, alerts):
+    upload(client, "login.yaml", LOGIN)
+    upload(client, "open_job.yaml", JOB)
+    (lab["fake"] / "maestro-fail").mkdir()
+    (lab["fake"] / "maestro-fail" / "R58X0002BBB").write_text("Login\n")
+    r = client.post("/api/tests/runs", json={"serials": ["R58X0001AAA", "R58X0002BBB"]})
+    run = wait_run(client, r.json()["id"])
+    assert run["status"] == "failed"
+    assert run["phones"]["R58X0001AAA"]["status"] == "passed"
+    bad = run["phones"]["R58X0002BBB"]
+    assert bad["status"] == "failed"
+    assert bad["flows"][0] == {"name": "Login", "status": "failed", "time": 0.2,
+                               "message": "Element not found: Text matching regex: Sign in"}
+    assert bad["flows"][1]["status"] == "passed"
+    assert bad["files"]["videos"] == ["video-1.mp4"]
+    (shot,) = bad["files"]["shots"]
+    assert shot.startswith("debug/screenshot-❌-") and shot.endswith("-(Login).png")
+    base = f"/api/tests/runs/{run['id']}/files/R58X0002BBB/"
+    r = client.get(base + urllib.parse.quote(shot))
+    assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+    r = client.get(base + "video-1.mp4")
+    assert r.status_code == 200 and r.content.startswith(b"fake mp4")
+    r = client.get(base + "maestro.log")
+    assert "Element not found" in r.text and r.headers["content-type"].startswith("text/plain")
+    assert client.get(base + "..%2FR58X0001AAA%2Fmaestro.log").status_code == 404  # another phone's folder
+    with pytest.raises(uitests.NotFound):
+        uitests.file_path(run["id"], "R58X0002BBB", "../run.json")
+    assert run["message"] == "UI tests: 1 of 4 flows failed on 2 phones: Login on PF-02."
+    assert alerts() == ["Phone farm: " + run["message"]]
 
 
 def test_tags_pick_flows(client, lab):

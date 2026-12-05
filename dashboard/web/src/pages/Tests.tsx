@@ -1,5 +1,6 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState } from "react";
 import { navigate } from "../App";
+import Schedules from "../components/Schedules";
 import {
   ago,
   api,
@@ -14,11 +15,13 @@ import {
   type TestsData,
 } from "../api";
 import {
+  Check,
   ConfirmButton,
   Dot,
   ErrorLine,
   Modal,
   PageHead,
+  parseEnv,
   Section,
   Tape,
   useAction,
@@ -57,33 +60,6 @@ const when = (ts: number) =>
 
 const fileUrl = (run: string, serial: string, rel: string) =>
   `/api/tests/runs/${run}/files/${encodeURIComponent(serial)}/${rel.split("/").map(encodeURIComponent).join("/")}`;
-
-function Check({
-  checked,
-  onChange,
-  children,
-  disabled,
-}: {
-  checked: boolean;
-  onChange: (v: boolean) => void;
-  children: ReactNode;
-  disabled?: boolean;
-}) {
-  return (
-    <label
-      className={`flex cursor-pointer items-start gap-2 ${disabled ? "opacity-50" : ""}`}
-    >
-      <input
-        type="checkbox"
-        className="mt-1 accent-[var(--color-cobalt)]"
-        checked={checked}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.checked)}
-      />
-      <span>{children}</span>
-    </label>
-  );
-}
 
 function FlowRow({
   flow,
@@ -128,18 +104,6 @@ function FlowRow({
       </span>
     </li>
   );
-}
-
-function parseEnv(text: string): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const line of text.split("\n")) {
-    const s = line.trim();
-    if (!s || s.startsWith("#")) continue;
-    const i = s.indexOf("=");
-    if (i < 1) throw new Error(`"${s}" isn't NAME=value.`);
-    env[s.slice(0, i).trim()] = s.slice(i + 1).trim();
-  }
-  return env;
 }
 
 function RunForm({
@@ -532,7 +496,7 @@ function Overview() {
       <PageHead title="UI tests" />
       <ErrorLine text={error} />
       {data && (
-        <div className="grid gap-5 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
           <div className="grid content-start gap-5">
             <RunForm
               data={data}
@@ -545,9 +509,12 @@ function Overview() {
               onChanged={reload}
             />
           </div>
-          <Section title="Runs">
-            <RunsList data={data} />
-          </Section>
+          <div className="grid content-start gap-5">
+            <Schedules kind="tests" flows={data.flows} onStarted={reload} />
+            <Section title="Runs">
+              <RunsList data={data} />
+            </Section>
+          </div>
         </div>
       )}
     </div>

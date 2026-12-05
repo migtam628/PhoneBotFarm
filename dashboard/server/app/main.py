@@ -15,8 +15,8 @@ from pydantic import BaseModel
 
 from . import auth
 from .config import VERSION, WEB_DIST
-from .routes import apps as app_routes, other, phones as phone_routes, uitests as test_routes
-from .services import adb, apps, jobs, mapping, power, uitests
+from .routes import apps as app_routes, other, phones as phone_routes, schedules as schedule_routes, uitests as test_routes
+from .services import adb, apps, jobs, mapping, power, schedules, uitests
 
 
 @asynccontextmanager
@@ -28,8 +28,12 @@ async def lifespan(_app: FastAPI):
     except adb.AdbError:
         pass  # shown on the Phones and Host pages instead
     updates = asyncio.create_task(apps.run_forever())  # automatic app installs
+    timer = asyncio.create_task(schedules.run_forever())  # scheduled test runs and jobs
     yield
     updates.cancel()
+    timer.cancel()
+    for t in list(schedules._tasks):
+        t.cancel()
     for t in apps._tasks.values():
         t.cancel()
     uitests.cancel_all()
@@ -99,7 +103,7 @@ async def logout():
     return resp
 
 
-for r in (phone_routes.router, other.router, app_routes.router, test_routes.router):
+for r in (phone_routes.router, other.router, app_routes.router, test_routes.router, schedule_routes.router):
     app.include_router(r, dependencies=[Depends(auth.require_auth)])
 
 

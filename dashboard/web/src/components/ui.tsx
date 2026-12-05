@@ -201,3 +201,43 @@ export function ErrorLine({ text }: { text: string }) {
   if (!text) return null;
   return <p className="mb-4 rounded-md border border-hot/30 bg-hot/10 px-3 py-2 text-hot">{text}</p>;
 }
+
+export function Check({
+  checked,
+  onChange,
+  children,
+  disabled,
+}: {
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  children: ReactNode;
+  disabled?: boolean;
+}) {
+  return (
+    <label
+      className={`flex cursor-pointer items-start gap-2 ${disabled ? "opacity-50" : ""}`}
+    >
+      <input
+        type="checkbox"
+        className="mt-1 accent-[var(--color-cobalt)]"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      <span>{children}</span>
+    </label>
+  );
+}
+
+/** NAME=value lines (blank lines and # comments skipped) into an object. */
+export function parseEnv(text: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const line of text.split("\n")) {
+    const s = line.trim();
+    if (!s || s.startsWith("#")) continue;
+    const i = s.indexOf("=");
+    if (i < 1) throw new Error(`"${s}" isn't NAME=value.`);
+    env[s.slice(0, i).trim()] = s.slice(i + 1).trim();
+  }
+  return env;
+}
