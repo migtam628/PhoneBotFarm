@@ -51,7 +51,7 @@ function LabForm({ s, onSaved }: { s: LabSettings; onSaved: (s: LabSettings) => 
           </button>
         </div>
         <p className="text-[0.875rem] text-muted">
-          Saved to /etc/phonebotfarm.conf, which the pf- commands read too. Lab user {s.user || "unknown"}, files in {s.pf_dir}.
+          Saved to {s.conf_path || "the lab settings file"}, which the pf- commands read too. Lab user {s.user || "unknown"}, files in {s.pf_dir}.
         </p>
       </form>
     </Section>

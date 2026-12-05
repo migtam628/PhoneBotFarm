@@ -6,7 +6,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from .. import auth
-from ..config import read_conf, settings, write_conf
+from ..config import CONF_PATH, read_conf, settings, write_conf
 from ..services import health, host, jobs, power
 from .phones import serial_ok
 
@@ -138,6 +138,7 @@ async def get_settings():
     c = read_conf()
     return {"expected": s.expected, "temp_warn": s.temp_warn, "temp_unplug": s.temp_unplug,
             "alert_url": s.alert_url, "pf_dir": str(s.pf_dir), "user": c.get("PF_USER", ""),
+            "conf_path": str(CONF_PATH),
             "plug": power.config()}
 
 

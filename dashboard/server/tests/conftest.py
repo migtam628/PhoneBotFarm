@@ -9,7 +9,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import shutil
-import stat
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -32,30 +32,40 @@ R58X0004DDD device SM_A156U 462 23
 """
 
 
+def _fake_venv(venv: Path) -> None:
+    """A stand-in for the lab venv that runs this Python. Windows can't run a symlinked
+    python.exe outside its folder, so there it's a real (empty) venv."""
+    if os.name == "nt":
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", "--system-site-packages", str(venv)], check=True)
+        return
+    venv_bin = venv / "bin"
+    venv_bin.mkdir(parents=True)
+    (venv_bin / "python").symlink_to(sys.executable)
+
+
 def _setup() -> None:
     (FAKE / "screens").mkdir(parents=True)
     (FAKE / "unplugged").mkdir()
     (FAKE / "devices").write_text(DEVICES)
     Image.new("RGB", (1080, 2340), (30, 60, 90)).save(FAKE / "screens" / "default.png")
-    adb = FAKE / "adb"
-    shutil.copy(HERE / "fake_adb", adb)
-    adb.chmod(adb.stat().st_mode | stat.S_IEXEC)
-    maestro = FAKE / "maestro"
-    shutil.copy(HERE / "fake_maestro", maestro)
-    maestro.chmod(maestro.stat().st_mode | stat.S_IEXEC)
+    # The fakes are Python files; the dashboard and the pf-* commands run a .py "program"
+    # with the current Python, so this works on every OS.
+    adb = FAKE / "adb.py"
+    shutil.copy(HERE / "fake_adb.py", adb)
+    maestro = FAKE / "maestro.py"
+    shutil.copy(HERE / "fake_maestro.py", maestro)
     PF_DIR.mkdir()
     (PF_DIR / "phones.csv").write_text(
         "label,serial,hub_port,notes\n"
         "PF-01,R58X0001AAA,1,Galaxy A15\n"
         "PF-02,R58X0002BBB,2,Galaxy A15\n"
         "PF-05,R58X0005EEE,5,Galaxy A15\n")
-    venv_bin = PF_DIR / "venv" / "bin"
-    venv_bin.mkdir(parents=True)
-    (venv_bin / "python").symlink_to(sys.executable)
+    _fake_venv(PF_DIR / "venv")
     CONF.write_text(f'# test conf\nPF_USER=tester\nPF_DIR={PF_DIR}\nPF_EXPECTED=4\n'
                     'PF_TEMP_WARN=40\nPF_TEMP_UNPLUG=45\nALERT_URL=""\n')
     os.environ.update(FAKE=str(FAKE), ADB=str(adb), PF_CONF=str(CONF), PF_STATE_DIR=str(STATE),
-                      PF_WEB_DIST=str(ROOT / "no-dist"), PF_APPS_TICK="0", PF_SCHEDULE_TICK="0", PF_MAESTRO=str(maestro),
+                      PF_WEB_DIST=str(ROOT / "no-dist"), PF_APPS_TICK="0", PF_SCHEDULE_TICK="0", PF_HEALTH_TICK="0",
+                      PF_MAESTRO=str(maestro),
                       NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost")
 
 

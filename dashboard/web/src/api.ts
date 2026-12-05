@@ -80,6 +80,7 @@ export interface HealthData {
 }
 
 export interface HostInfo {
+  platform?: "linux" | "mac" | "windows";
   hostname: string;
   lan_ip: string;
   uptime: number | null;
@@ -90,7 +91,7 @@ export interface HostInfo {
   cpu_temp: number | null;
   adb_version: string;
   services: { unit: string; name: string; state: string }[];
-  stf: { installed: boolean; compose?: boolean; error?: string; containers: { name: string; state: string; status: string }[]; url?: string };
+  stf: { installed: boolean; supported?: boolean; compose?: boolean; error?: string; containers: { name: string; state: string; status: string }[]; url?: string };
   tailscale: { installed: boolean; connected?: boolean; ip?: string };
 }
 
@@ -111,6 +112,7 @@ export interface LabSettings {
   pf_dir: string;
   user: string;
   plug: { host: string; username: string; has_password: boolean };
+  conf_path?: string;
 }
 
 export class ApiError extends Error {

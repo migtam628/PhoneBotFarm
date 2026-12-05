@@ -18,7 +18,6 @@ import math
 import os
 import random
 import shutil
-import stat
 import sys
 import tempfile
 import time
@@ -133,9 +132,8 @@ def build_lab(root: Path) -> dict[str, str]:
         img = work_orders(label) if i in (1, 5) else home_screen(label, WALLPAPERS[i])
         img.save(fake / "screens" / f"{serial}.png", optimize=False, compress_level=1)
     home_screen("PF", WALLPAPERS[0]).save(fake / "screens" / "default.png", compress_level=1)
-    adb = fake / "adb"
-    shutil.copy(SERVER / "tests" / "fake_adb", adb)
-    adb.chmod(adb.stat().st_mode | stat.S_IEXEC)
+    adb = fake / "adb.py"  # the dashboard runs a .py "program" with this Python, on any OS
+    shutil.copy(SERVER / "tests" / "fake_adb.py", adb)
 
     pf = root / "pf"
     (pf / "venv" / "bin").mkdir(parents=True)
@@ -267,9 +265,8 @@ FLOWS = {
 def seed_tests(state: Path, pf: Path, fake: Path) -> tuple[Path, str]:
     """Three flows for the technician app, the fake Maestro (PF-07 fails "Close out a job",
     as on a real phone with a broken build), and two earlier runs: last night's and this morning's."""
-    maestro = fake / "maestro"
-    shutil.copy(SERVER / "tests" / "fake_maestro", maestro)
-    maestro.chmod(maestro.stat().st_mode | stat.S_IEXEC)
+    maestro = fake / "maestro.py"
+    shutil.copy(SERVER / "tests" / "fake_maestro.py", maestro)
     (pf / "flows").mkdir()
     for file, (name, tags, steps) in FLOWS.items():
         (pf / "flows" / file).write_text(f"appId: com.mttech.tech\nname: {name}\ntags: [{tags}]\n---\n{steps}")
