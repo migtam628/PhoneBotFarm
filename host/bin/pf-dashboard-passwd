@@ -42,7 +42,8 @@ def main(argv: list[str]) -> int:
             pflib.die(f"Run it as {lab_user} or with sudo.")
         keep = [f"{k}={env[k]}" for k in ("PYTHONPATH", "PF_CONF", "PF_STATE_DIR") if env.get(k)]
         cmd = ["sudo", "-u", lab_user, "-H", "env", *keep, *cmd]
-    return subprocess.run(cmd, input=pw + "\n", text=True, env=env).returncode
+    # UTF-8 bytes, which app.auth reads whatever the console's code page.
+    return subprocess.run(cmd, input=(pw + "\n").encode("utf-8"), env=env).returncode
 
 
 if __name__ == "__main__":

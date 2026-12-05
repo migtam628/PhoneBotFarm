@@ -216,3 +216,23 @@ def test_health_timer_runs_only_off_linux(monkeypatch):
     assert t is None and not calls
     t, state = asyncio.run(go("mac"))
     assert t is not None and len(calls) >= 2 and state == "active"
+
+
+def test_password_tool_reads_utf8_or_the_environment(lab):
+    """The installers and pf-dashboard-passwd hand the password to app.auth. It must arrive
+    unchanged on every OS: as UTF-8 on stdin (any console code page), or in the environment
+    (the Windows installer, since Windows PowerShell re-encodes what it pipes)."""
+    from app import auth
+    env = {k: v for k, v in os.environ.items() if k != "PF_NEW_DASHBOARD_PASSWORD"}
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
+    tool = [sys.executable, "-m", "app.auth", "set-password"]
+    pw = "contraseña ñandú 1"
+    r = subprocess.run(tool, input=(pw + "\r\n").encode("utf-8"), env=env, capture_output=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert auth.check_password(pw, auth.load_secrets()["password_hash"])
+    r = subprocess.run(tool, input=b"", env={**env, "PF_NEW_DASHBOARD_PASSWORD": "from the environment"},
+                       capture_output=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert auth.check_password("from the environment", auth.load_secrets()["password_hash"])
+    r = subprocess.run(tool, input="short\n".encode(), env=env, capture_output=True, timeout=60)
+    assert r.returncode == 1 and b"8 characters" in r.stderr

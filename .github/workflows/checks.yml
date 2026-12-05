@@ -317,6 +317,7 @@ jobs:
         if: failure()
         shell: powershell
         run: |
+          $ErrorActionPreference = "Continue"
           Get-Content "$env:ProgramData\PhoneBotFarm\logs\dashboard.log" -ErrorAction SilentlyContinue
           [IO.File]::WriteAllText("$PWD\login.json", (@{ password = $env:PW } | ConvertTo-Json -Compress))
           Get-Content "$env:TEMP\phonebotfarm-install.log.detail" -Tail 80 -ErrorAction SilentlyContinue

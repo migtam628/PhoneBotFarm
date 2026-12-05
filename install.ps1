@@ -428,17 +428,20 @@ function Install-MaestroStep {
     Write-Info "Put your test flows in $script:PfDir\flows, or upload them on the dashboard's Tests page."
 }
 
-function Invoke-DashAuth([string[]]$Arguments, $InputText = $null) {
+# The password goes in an environment variable, not a pipe: Windows PowerShell re-encodes
+# text it pipes to a program, so the saved password wouldn't match the one typed.
+function Invoke-DashAuth([string[]]$Arguments, $Password = $null) {
     $py = Join-Path $AppDir "dashboard\venv\Scripts\python.exe"
     $old = $env:PYTHONPATH
     $env:PYTHONPATH = Join-Path $AppDir "dashboard\server"
-    $oldEnc = $OutputEncoding
-    $OutputEncoding = New-Object Text.UTF8Encoding $false
+    if ($null -ne $Password) { $env:PF_NEW_DASHBOARD_PASSWORD = $Password }
     try {
-        if ($null -ne $InputText) { $InputText | & $py -m app.auth @Arguments | Out-Null }
-        else { & $py -m app.auth @Arguments | Out-Null }
+        & $py -m app.auth @Arguments | Out-Null
         return $LASTEXITCODE
-    } finally { $env:PYTHONPATH = $old; $OutputEncoding = $oldEnc }
+    } finally {
+        $env:PYTHONPATH = $old
+        Remove-Item Env:\PF_NEW_DASHBOARD_PASSWORD -ErrorAction SilentlyContinue
+    }
 }
 
 function Install-DashboardStep {

@@ -1,7 +1,8 @@
 """Password login with signed, expiring session cookies (standard library only).
 
 Also a small command line for the installer and pf-dashboard-passwd:
-    python -m app.auth set-password      (reads the new password from stdin)
+    python -m app.auth set-password      (reads the new password from stdin, as UTF-8,
+                                          or from $PF_NEW_DASHBOARD_PASSWORD if set)
     python -m app.auth has-password      (exit 0 if one is set)
 """
 from __future__ import annotations
@@ -9,6 +10,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import os
 import secrets
 import sys
 import time
@@ -108,7 +110,12 @@ def _cli() -> int:
     if cmd == "has-password":
         return 0 if has_password() else 1
     if cmd == "set-password":
-        pw = sys.stdin.readline().rstrip("\n")
+        # The Windows installer passes it in the environment: Windows PowerShell re-encodes
+        # text it pipes to a program. Stdin is read as UTF-8 bytes so the password is the
+        # same on every OS, whatever the console's code page.
+        pw = os.environ.get("PF_NEW_DASHBOARD_PASSWORD")
+        if pw is None:
+            pw = sys.stdin.buffer.readline().decode("utf-8-sig", errors="replace").rstrip("\r\n")
         try:
             set_password(pw)
         except ValueError as e:
