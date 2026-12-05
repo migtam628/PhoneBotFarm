@@ -1,4 +1,5 @@
 import io
+import os
 import time
 
 from PIL import Image
@@ -20,7 +21,8 @@ def wait_for(fn, timeout=15, step=0.2):
 def test_requires_login(anon):
     assert anon.get("/api/phones").status_code == 401
     s = anon.get("/api/session").json()
-    assert s == {"authenticated": False, "has_password": True, "version": s["version"]}
+    assert s == {"authenticated": False, "has_password": True, "version": s["version"],
+                 "passwd_command": "pf-dashboard-passwd" if os.name == "nt" else "sudo pf-dashboard-passwd"}
 
 
 def test_wrong_password_then_throttle(anon):
@@ -218,8 +220,10 @@ def test_password_change(client):
 def test_host_info(client):
     h = client.get("/api/host").json()
     assert h["adb_version"] == "37.0.3-fake"
-    assert {s["unit"] for s in h["services"]} >= {"adb", "pf-health.timer"}
-    assert h["memory"]["total"] > 0
+    linux = h["platform"] == "linux"
+    assert {s["unit"] for s in h["services"]} >= ({"adb", "pf-health.timer"} if linux else {"adb", "pf-health"})
+    assert h["stf"].get("supported", True) is linux  # STF is Linux only
+    assert h["memory"]["total"] > 0 and h["uptime"] > 0
 
 
 def test_power_without_plug(client):
@@ -341,11 +345,8 @@ def test_script_without_pf_serials_claims_every_phone(client, lab):
 
 
 def _alive(pid: int) -> bool:
-    try:
-        with open(f"/proc/{pid}/stat") as f:
-            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
-    except FileNotFoundError:
-        return False
+    from app.services import procs
+    return procs.alive(pid)
 
 
 def test_stop_ends_processes_the_script_started(client, lab, tmp_path):

@@ -1,14 +1,33 @@
-#!/usr/bin/env bash
-# pf-run: run an automation script with the lab's Python environment (guide 10.1).
-#   pf-run              runs ~/pf/run_all.py (the example job)
-#   pf-run myjob.py     runs your own script from ~/pf
-set -euo pipefail
-# shellcheck source=host/lib/pf-lib.sh
-. "$(dirname "$(readlink -f "$0")")/../lib/pf-lib.sh"
+#!/usr/bin/env python3
+"""pf-run: run an automation script with the lab's Python environment (guide 10.1).
+  pf-run              runs ~/pf/run_all.py (the example job)
+  pf-run myjob.py     runs your own script from ~/pf"""
+import os
+import subprocess
+import sys
 
-case "${1:-}" in -h|--help) echo "Usage: pf-run [SCRIPT.py] [ARGS...]   Default script: $PF_DIR/run_all.py"; exit 0;; esac
-PY=$PF_DIR/venv/bin/python
-[ -x "$PY" ] || pf_die "No Python environment at $PF_DIR/venv. Run the installer first."
-script=${1:-run_all.py}; [ $# -gt 0 ] && shift
-cd "$PF_DIR"
-exec "$PY" "$script" "$@"
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import pflib  # noqa: E402
+
+
+def main(argv: list[str]) -> int:
+    lab = pflib.lab()
+    if pflib.wants_help(argv):
+        print(f"Usage: pf-run [SCRIPT.py] [ARGS...]   Default script: {lab.pf_dir / 'run_all.py'}")
+        return 0
+    py = pflib.venv_python(lab.pf_dir / "venv")
+    if not py.exists():
+        pflib.die(f"No Python environment at {lab.pf_dir / 'venv'}. Run the installer first.")
+    script, args = (argv[0], argv[1:]) if argv else ("run_all.py", [])
+    os.chdir(lab.pf_dir)
+    if pflib.WINDOWS:  # Windows has no exec: run it and pass its exit code on
+        try:
+            return subprocess.call([str(py), script, *args])
+        except KeyboardInterrupt:
+            return 130
+    os.execv(str(py), [str(py), script, *args])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

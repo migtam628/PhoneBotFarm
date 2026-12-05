@@ -311,3 +311,17 @@ def test_parse_report_reads_maestro_junit(tmp_path):
     assert uitests.parse_report(tmp_path / "missing.xml") == []
     (tmp_path / "bad.xml").write_text("<testsuites><oops")
     assert uitests.parse_report(tmp_path / "bad.xml") == []
+
+
+def test_a_freed_driver_port_is_not_handed_straight_back(monkeypatch):
+    monkeypatch.setattr(uitests, "_ports", set())
+    monkeypatch.setattr(uitests, "_last_port", uitests.BASE_PORT - 1)
+    a, b = uitests._take_port(), uitests._take_port()
+    uitests._ports.discard(a)  # the first phone finished; its adb forward may still be closing
+    assert (a, b, uitests._take_port()) == (7101, 7102, 7103)
+    monkeypatch.setattr(uitests, "_last_port", uitests.BASE_PORT + uitests.PORT_SPAN - 1)
+    assert uitests._take_port() == 7101  # wraps round, skipping 7102 and 7103 (in use)
+    assert uitests._take_port() == 7104
+    uitests._ports.update(range(uitests.BASE_PORT, uitests.BASE_PORT + uitests.PORT_SPAN))
+    with pytest.raises(RuntimeError, match="in use"):
+        uitests._take_port()

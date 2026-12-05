@@ -6,7 +6,7 @@ import asyncio
 import re
 from dataclasses import dataclass
 
-from ..config import settings
+from ..config import program, settings
 
 LAB_SETTINGS = [  # guide 7.2
     ("global", "window_animation_scale", "0"),
@@ -41,7 +41,7 @@ class Result:
 
 
 async def run(*args: str, serial: str | None = None, timeout: float = 15) -> Result:
-    cmd = [settings().adb] + (["-s", serial] if serial else []) + list(args)
+    cmd = program(settings().adb) + (["-s", serial] if serial else []) + list(args)
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd, stdin=asyncio.subprocess.DEVNULL,
@@ -172,7 +172,7 @@ async def start_server() -> None:
     and would otherwise hold our stdout open, making the call hang."""
     try:
         proc = await asyncio.create_subprocess_exec(
-            settings().adb, "start-server", stdin=asyncio.subprocess.DEVNULL,
+            *program(settings().adb), "start-server", stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
     except FileNotFoundError as e:
         raise AdbError("adb isn't installed. Run the PhoneBotFarm installer.") from e

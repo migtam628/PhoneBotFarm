@@ -1,43 +1,82 @@
-#!/usr/bin/env bash
-# pf-health: log each phone's battery level and temperature, and alert on problems (guide 12.1).
-# The installer runs it every 10 minutes with a systemd timer (pf-health.timer).
-# Log: $PF_DIR/health.csv, alerts in $PF_DIR/alerts.csv. Alerts go to ALERT_URL in /etc/phonebotfarm.conf, if set.
-set -uo pipefail
-# shellcheck source=host/lib/pf-lib.sh
-. "$(dirname "$(readlink -f "$0")")/../lib/pf-lib.sh"
+#!/usr/bin/env python3
+"""pf-health: log each phone's battery level and temperature, and alert on problems (guide 12.1).
+Linux runs it every 10 minutes with a systemd timer (pf-health.timer); on macOS and Windows
+the dashboard runs it every 10 minutes. Log: PF_DIR/health.csv, alerts in PF_DIR/alerts.csv.
+Alerts also go to ALERT_URL in the settings file, if set."""
+import os
+import shutil
+import subprocess
+import sys
 
-case "${1:-}" in -h|--help) echo "Usage: pf-health    Log battery level and temperature, alert on problems."; exit 0;; esac
-pf_need_adb
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import pflib  # noqa: E402
 
-ALERT_URL=${ALERT_URL:-}
-LOG=$PF_DIR/health.csv
-mkdir -p "$PF_DIR"
-[ -s "$LOG" ] || echo "time,label,serial,battery_pct,temp_c" > "$LOG"
 
-ALERTS=$PF_DIR/alerts.csv
-alert() {
-  logger -t pf-health "$1" 2>/dev/null || true
-  echo "ALERT: $1"
-  [ -s "$ALERTS" ] || echo "time,message" > "$ALERTS"
-  printf '%s,"%s"\n' "$(date -Is)" "${1//\"/\'}" >> "$ALERTS"
-  if [ "$(wc -l < "$ALERTS")" -gt 2000 ]; then tail -n 1000 "$ALERTS" > "$ALERTS.tmp" && mv "$ALERTS.tmp" "$ALERTS"; fi
-  [ -n "$ALERT_URL" ] && curl -fsS -m 10 -X POST --data-urlencode "text=$1" "$ALERT_URL" >/dev/null 2>&1
-  return 0
-}
+def _syslog(msg: str) -> None:
+    if shutil.which("logger"):
+        try:
+            subprocess.run(["logger", "-t", "pf-health", msg], timeout=5, capture_output=True)
+        except Exception:
+            pass
 
-mapfile -t serials < <(pf_ready)
-count=${#serials[@]}
-[ "$count" -lt "$PF_EXPECTED" ] && alert "Phone farm: only $count/$PF_EXPECTED phones online"
 
-now=$(date -Is)
-for s in "${serials[@]}"; do
-  label=$(pf_label "$s")
-  read -r lvl tmp < <(pf_battery "$s")
-  echo "$now,$label,$s,$lvl,$tmp" >> "$LOG"
-  if pf_ge "$tmp" "$PF_TEMP_UNPLUG"; then
-    alert "Phone farm: $label battery at ${tmp}C. Unplug it now."
-  elif pf_ge "$tmp" "$PF_TEMP_WARN"; then
-    alert "Phone farm: $label battery at ${tmp}C. Check it."
-  fi
-done
-echo "$now: $count of $PF_EXPECTED phones online, logged to $LOG"
+def _append(path, line: str) -> None:
+    with open(path, "a", encoding="utf-8", newline="\n") as f:
+        f.write(line + "\n")
+
+
+def _nonempty(path) -> bool:
+    try:
+        return path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def main(argv: list[str]) -> int:
+    if pflib.wants_help(argv):
+        print("Usage: pf-health    Log battery level and temperature, alert on problems.")
+        return 0
+    lab = pflib.lab()
+    adb = pflib.Adb(lab)
+    adb.need()
+
+    log = lab.pf_dir / "health.csv"
+    alerts = lab.pf_dir / "alerts.csv"
+    lab.pf_dir.mkdir(parents=True, exist_ok=True)
+    if not _nonempty(log):
+        log.write_text("time,label,serial,battery_pct,temp_c\n", encoding="utf-8")
+
+    def alert(msg: str) -> None:
+        _syslog(msg)
+        print(f"ALERT: {msg}")
+        if not _nonempty(alerts):
+            alerts.write_text("time,message\n", encoding="utf-8")
+        _append(alerts, f'{pflib.now_iso()},"{msg.replace(chr(34), chr(39))}"')
+        lines = alerts.read_text(encoding="utf-8", errors="replace").splitlines()
+        if len(lines) > 2000:
+            tmp = alerts.with_name(alerts.name + ".tmp")
+            tmp.write_text("\n".join(lines[-1000:]) + "\n", encoding="utf-8")
+            os.replace(tmp, alerts)
+        pflib.post_alert(lab.alert_url, msg)
+
+    serials = adb.ready()
+    names = pflib.Names(lab.phones_csv)
+    if len(serials) < lab.expected:
+        alert(f"Phone farm: only {len(serials)}/{lab.expected} phones online")
+
+    now = pflib.now_iso()
+    for s in serials:
+        label = names.label(s)
+        level, temp = adb.battery(s)
+        shown = "?" if temp is None else pflib.num(temp)
+        _append(log, f"{now},{label},{s},{level},{shown}")
+        if temp is not None and temp >= lab.temp_unplug:
+            alert(f"Phone farm: {label} battery at {shown}C. Unplug it now.")
+        elif temp is not None and temp >= lab.temp_warn:
+            alert(f"Phone farm: {label} battery at {shown}C. Check it.")
+    print(f"{now}: {len(serials)} of {lab.expected} phones online, logged to {log}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

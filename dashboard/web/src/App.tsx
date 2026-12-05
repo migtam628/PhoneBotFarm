@@ -11,7 +11,7 @@ import TestsPage from "./pages/Tests";
 import HostPage from "./pages/Host";
 import SettingsPage from "./pages/Settings";
 
-type Session = { authenticated: boolean; has_password: boolean; version: string };
+type Session = { authenticated: boolean; has_password: boolean; version: string; passwd_command?: string };
 
 export function navigate(to: string) {
   if (to !== location.pathname + location.search) {
@@ -115,7 +115,7 @@ export default function App() {
     try {
       setSession(await api<Session>("/api/session"));
     } catch {
-      setSession({ authenticated: false, has_password: true, version: "" });
+      setSession({ authenticated: false, has_password: true, version: "", passwd_command: "" });
     }
   }, []);
 
@@ -132,7 +132,7 @@ export default function App() {
   if (!session) return null;
   return (
     <ToastHost>
-      {session.authenticated ? <Shell session={session} onSignOut={signOut} /> : <Login hasPassword={session.has_password} onSignedIn={check} />}
+      {session.authenticated ? <Shell session={session} onSignOut={signOut} /> : <Login hasPassword={session.has_password} passwdCommand={session.passwd_command || "sudo pf-dashboard-passwd"} onSignedIn={check} />}
     </ToastHost>
   );
 }

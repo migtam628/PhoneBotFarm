@@ -1,57 +1,78 @@
-#!/usr/bin/env bash
-# pf-status: one-screen check of every phone (guide 8.1 and 8.2).
-# Exit code is 0 only when all expected phones are connected and authorized.
-set -uo pipefail
-# shellcheck source=host/lib/pf-lib.sh
-. "$(dirname "$(readlink -f "$0")")/../lib/pf-lib.sh"
+#!/usr/bin/env python3
+"""pf-status: one-screen check of every phone (guide 8.1 and 8.2).
+Exit code is 0 only when all expected phones are connected and authorized."""
+import os
+import shutil
+import subprocess
+import sys
 
-case "${1:-}" in -h|--help) echo "Usage: pf-status    Show every phone's state, battery and temperature."; exit 0;; esac
-pf_need_adb
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import pflib  # noqa: E402
 
-fmt='%-7s %-14s %-15s %-10s %-7s %5s %6s  %s\n'
-# shellcheck disable=SC2059
-printf "$fmt" LABEL SERIAL STATE MODEL ANDROID BATT TEMP NOTE
-ready=0; seen=" "; rows=()
+FMT = "{:<7} {:<14} {:<15} {:<10} {:<7} {:>5} {:>6}  {}"
 
-while read -r s st; do
-  [ -n "$s" ] || continue
-  seen="$seen$s "
-  label=$(pf_label "$s"); [ "$label" = "$s" ] && label="?"
-  model=- ver=- lvl=- tmp=- note=""
-  case "$st" in
-    device)
-      ready=$((ready + 1))
-      model=$(pf_sh "$s" getprop ro.product.model)
-      ver=$(pf_sh "$s" getprop ro.build.version.release)
-      read -r lvl tmp < <(pf_battery "$s")
-      if pf_ge "$tmp" "$PF_TEMP_UNPLUG"; then note="HOT: unplug it now (>= ${PF_TEMP_UNPLUG} C)"
-      elif pf_ge "$tmp" "$PF_TEMP_WARN"; then note="warm: check the fan and the battery"
-      fi
-      lvl="$lvl%"; tmp="${tmp}C" ;;
-    unauthorized)   note="unlock it, tap Allow, tick Always allow" ;;
-    offline)        note="replug, or: adb kill-server && adb start-server" ;;
-    no-permissions) note="USB permission problem: re-run the installer, then log out and in" ;;
-    *)              note="unexpected state" ;;
-  esac
-  # shellcheck disable=SC2059
-  rows+=("$(printf "$fmt" "$label" "$s" "$st" "$model" "$ver" "$lvl" "$tmp" "$note")")
-done < <(pf_all)
 
-# Phones listed in phones.csv that adb can't see at all.
-if [ -r "$PHONES_CSV" ]; then
-  while IFS=, read -r label serial port _; do
-    [ "$label" = label ] || [ -z "$serial" ] && continue
-    case "$seen" in *" $serial "*) continue ;; esac
-    # shellcheck disable=SC2059
-    rows+=("$(printf "$fmt" "$label" "$serial" missing - - - - "hub port $port: swap cable or port, check USB debugging")")
-  done < "$PHONES_CSV"
-fi
-[ ${#rows[@]} -eq 0 ] || printf '%s\n' "${rows[@]}" | sort -V
+def row(*cols: str) -> str:
+    return FMT.format(*cols).rstrip()
 
-echo
-echo "$ready of $PF_EXPECTED phones ready."
-if command -v lsusb >/dev/null 2>&1; then
-  echo "Samsung devices on the USB bus: $(lsusb -d 04e8: 2>/dev/null | wc -l)"
-fi
-[ -s "$PHONES_CSV" ] && [ "$(wc -l < "$PHONES_CSV")" -gt 1 ] || echo "Ports not mapped yet: run pf-map."
-[ "$ready" -ge "$PF_EXPECTED" ]
+
+def main(argv: list[str]) -> int:
+    if pflib.wants_help(argv):
+        print("Usage: pf-status    Show every phone's state, battery and temperature.")
+        return 0
+    lab = pflib.lab()
+    adb = pflib.Adb(lab)
+    adb.need()
+    names = pflib.Names(lab.phones_csv)
+
+    print(row("LABEL", "SERIAL", "STATE", "MODEL", "ANDROID", "BATT", "TEMP", "NOTE"))
+    ready, seen, rows = 0, set(), []
+    for s, st in adb.devices():
+        seen.add(s)
+        label = names.label(s)
+        label = "?" if label == s else label
+        model = ver = lvl = tmp = "-"
+        note = ""
+        if st == "device":
+            ready += 1
+            model = adb.sh(s, "getprop", "ro.product.model") or "-"
+            ver = adb.sh(s, "getprop", "ro.build.version.release") or "-"
+            level, temp = adb.battery(s)
+            if temp is not None and temp >= lab.temp_unplug:
+                note = f"HOT: unplug it now (>= {pflib.num(lab.temp_unplug)} C)"
+            elif temp is not None and temp >= lab.temp_warn:
+                note = "warm: check the fan and the battery"
+            lvl = f"{level}%"
+            tmp = f"{'?' if temp is None else pflib.num(temp)}C"
+        elif st == "unauthorized":
+            note = "unlock it, tap Allow, tick Always allow"
+        elif st == "offline":
+            note = "replug, or: adb kill-server && adb start-server"
+        elif st == "no-permissions":
+            note = ("USB permission problem: re-run the installer, then log out and in" if sys.platform.startswith("linux")
+                    else "USB permission problem: replug it, then re-run the installer")
+        else:
+            note = "unexpected state"
+        rows.append(row(label, s, st, model, ver, lvl, tmp, note))
+
+    # Phones listed in phones.csv that adb can't see at all.
+    for r in names.rows:
+        if r["serial"] not in seen:
+            port = r.get("hub_port") or ""
+            rows.append(row(r["label"], r["serial"], "missing", "-", "-", "-", "-",
+                            f"hub port {port}: swap cable or port, check USB debugging"))
+    for line in sorted(rows, key=pflib.natural_key):
+        print(line)
+
+    print()
+    print(f"{ready} of {lab.expected} phones ready.")
+    if shutil.which("lsusb"):
+        out = subprocess.run(["lsusb", "-d", "04e8:"], capture_output=True, text=True).stdout
+        print(f"Samsung devices on the USB bus: {len(out.splitlines())}")
+    if not names.rows:
+        print("Ports not mapped yet: run pf-map.")
+    return 0 if ready >= lab.expected else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

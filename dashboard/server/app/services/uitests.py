@@ -20,8 +20,8 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
-from ..config import STATE_DIR, settings
-from . import adb, apk, apps, health, jobs, phones
+from ..config import STATE_DIR, WINDOWS, program, settings
+from . import adb, apk, apps, health, jobs, phones, procs
 
 RUNS_DIR = STATE_DIR / "tests"
 SETTINGS = RUNS_DIR / "settings.json"
@@ -60,21 +60,60 @@ def _later(coro) -> None:
     t.add_done_callback(_bg.discard)
 
 
+PORT_SPAN = 200
+_last_port = BASE_PORT - 1
+
+
 def _take_port() -> int:
-    port = next(p for p in range(BASE_PORT, BASE_PORT + 200) if p not in _ports)
-    _ports.add(port)
-    return port
+    """The next free driver port after the last one handed out. Going round instead of
+    taking the lowest free one means a port a phone just let go of (its adb forward or
+    socket may still be closing) isn't given straight to the next phone."""
+    global _last_port
+    for i in range(1, PORT_SPAN + 1):
+        port = BASE_PORT + (_last_port - BASE_PORT + i) % PORT_SPAN
+        if port not in _ports:
+            _ports.add(port)
+            _last_port = port
+            return port
+    raise RuntimeError(f"All {PORT_SPAN} Maestro driver ports are in use.")
 
 
 # ---- Maestro and settings ---------------------------------------------------------------
 
 def maestro() -> str:
     """Path to the maestro command, or "" if it isn't installed."""
-    for cand in (os.environ.get("PF_MAESTRO", ""), shutil.which("maestro") or "", "/opt/maestro/bin/maestro",
-                 str(Path.home() / ".maestro" / "bin" / "maestro")):
-        if cand and os.access(cand, os.X_OK):
+    if WINDOWS:
+        own = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "PhoneBotFarm" / "maestro" / "bin" / "maestro.bat"
+        places = [own, Path.home() / ".maestro" / "bin" / "maestro.bat"]
+    else:
+        places = [Path("/opt/maestro/bin/maestro"), Path.home() / ".maestro" / "bin" / "maestro"]
+    # The installer's own copy before PATH: on Windows, PATH has the installer's maestro.cmd
+    # shim, and the dashboard needs the real folder (its lib/ and VERSION file).
+    for cand in (os.environ.get("PF_MAESTRO", ""), *map(str, places), shutil.which("maestro") or ""):
+        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
             return cand
     return ""
+
+
+def _java() -> str:
+    for home in (os.environ.get("JAVA_HOME", ""),
+                 str(Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "PhoneBotFarm" / "java")):
+        exe = Path(home) / "bin" / "java.exe"
+        if home and exe.is_file():
+            return str(exe)
+    return shutil.which("java") or "java"
+
+
+def maestro_command(path: str) -> list[str]:
+    """The command that starts Maestro. On Windows it starts Java directly, the way
+    maestro.bat would, instead of going through the .bat: cmd.exe re-reads a .bat's
+    arguments, so a test value (-e KEY=value) holding & or | could run commands."""
+    home = Path(path).resolve().parent.parent
+    if WINDOWS and path.lower().endswith((".bat", ".cmd")) and (home / "lib").is_dir():
+        # UTF-8 output, so the ✅/❌ lines in the run log survive Windows' default code page.
+        return [_java(), "--enable-native-access=ALL-UNNAMED", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8",
+                "-classpath", str(home / "lib" / "*"), "maestro.cli.AppKt"]
+    return program(path)
 
 
 def maestro_info() -> dict:
@@ -362,7 +401,7 @@ async def stop(run_id: str) -> None:
     _stopping.add(run_id)
     for (rid, _serial), proc in list(_procs.items()):
         if rid == run_id and proc.returncode is None:
-            _later(jobs._end_group(proc.pid, STOP_GRACE))
+            _later(procs.end_group(proc.pid, STOP_GRACE))
 
 
 # ---- running ------------------------------------------------------------------------------------
@@ -450,7 +489,7 @@ async def _one(run_id, tool, serial, sem, flows, env, opts, app_ids, held: set[s
         files = {"log": "maestro.log" if (d / "maestro.log").exists() else "",
                  "report": "report.xml" if (d / "report.xml").exists() else "",
                  "logcat": "logcat.txt" if (d / "logcat.txt").exists() else "",
-                 "shots": sorted(str(p.relative_to(d)) for p in d.rglob("*.png"))[:40],
+                 "shots": sorted(p.relative_to(d).as_posix() for p in d.rglob("*.png"))[:40],
                  "videos": videos}
         _edit_phone(run_id, serial, status=status, message=message, flows=results, files=files, ended=time.time())
         _let_go(serial, held)  # free it for jobs and installs while the other phones finish
@@ -458,7 +497,7 @@ async def _one(run_id, tool, serial, sem, flows, env, opts, app_ids, held: set[s
 
 async def _maestro(run_id: str, tool: str, serial: str, d: Path, flows: list[str], env: dict) -> tuple[str, str]:
     port = _take_port()
-    cmd = [tool, "test", "--device", serial, "--driver-host-port", str(port),
+    cmd = [*maestro_command(tool), "test", "--device", serial, "--driver-host-port", str(port),
            "--format", "JUNIT", "--output", str(d / "report.xml"),
            "--test-output-dir", str(d / "output"), "--debug-output", str(d / "debug"), "--flatten-debug-output"]
     for k, v in env.items():
@@ -468,20 +507,19 @@ async def _maestro(run_id: str, tool: str, serial: str, d: Path, flows: list[str
     timed_out = False
     try:
         with open(d / "maestro.log", "ab") as log:
-            proc = await asyncio.create_subprocess_exec(
+            proc = await procs.spawn(
                 *cmd, cwd=str(flows_dir()), env=dict(os.environ, **MAESTRO_ENV),
-                stdin=asyncio.subprocess.DEVNULL, stdout=log, stderr=asyncio.subprocess.STDOUT,
-                start_new_session=True)
+                stdin=asyncio.subprocess.DEVNULL, stdout=log, stderr=asyncio.subprocess.STDOUT)
         _procs[(run_id, serial)] = proc
         try:
             await asyncio.wait_for(proc.wait(), limit)
         except TimeoutError:
             timed_out = True
-            await jobs._end_group(proc.pid, STOP_GRACE)
+            await procs.end_group(proc.pid, STOP_GRACE)
             await proc.wait()
         finally:
             _procs.pop((run_id, serial), None)
-            await jobs._end_group(proc.pid, 2.0)  # anything Maestro left behind
+            await procs.end_group(proc.pid, 2.0)  # anything Maestro left behind
     finally:
         _ports.discard(port)
 
@@ -554,7 +592,7 @@ async def _start_logcat(serial: str, d: Path):
     except adb.AdbError:
         pass
     f = open(d / "logcat.txt", "ab")
-    proc = await asyncio.create_subprocess_exec(a, "-s", serial, "logcat", "-v", "threadtime",
+    proc = await asyncio.create_subprocess_exec(*program(a), "-s", serial, "logcat", "-v", "threadtime",
                                                 stdin=asyncio.subprocess.DEVNULL, stdout=f,
                                                 stderr=asyncio.subprocess.STDOUT)
     f.close()  # the child has its own copy
@@ -594,7 +632,7 @@ class Recorder:
             remote = f"/sdcard/pf-rec-{n}.mp4"
             self.pieces.append(remote)
             self.proc = await asyncio.create_subprocess_exec(
-                settings().adb, "-s", self.serial, "shell", "screenrecord", "--time-limit", str(VIDEO_PIECE),
+                *program(settings().adb), "-s", self.serial, "shell", "screenrecord", "--time-limit", str(VIDEO_PIECE),
                 "--bit-rate", "4000000", remote,
                 stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
             started = time.time()
@@ -712,6 +750,6 @@ async def wait_idle() -> None:
 def cancel_all() -> None:
     """At shutdown: end every Maestro process so none outlives the dashboard."""
     for proc in _procs.values():
-        jobs._signal_group(proc.pid, signal.SIGTERM)
+        procs.signal_group(proc.pid, signal.SIGTERM)
     for t in _tasks.values():
         t.cancel()

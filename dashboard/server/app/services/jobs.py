@@ -6,7 +6,7 @@ you wrote) can't be limited to some phones, so it claims every phone in the lab.
 
 One job per phone at a time (guide 10.2): a job is refused if it would touch a phone that
 another running job is using. A job's phones are only freed once its whole process group
-(the script and anything it started) has exited.
+(the script and anything it started) has exited; see procs for how each OS does that.
 """
 from __future__ import annotations
 
@@ -15,12 +15,11 @@ import json
 import os
 import re
 import secrets
-import signal
 import time
 from pathlib import Path
 
-from ..config import STATE_DIR, settings
-from . import phones
+from ..config import STATE_DIR, settings, venv_python
+from . import phones, procs
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.py$")
 JOBS_DIR = STATE_DIR / "jobs"
@@ -30,7 +29,7 @@ MAX_SCRIPT = 512 * 1024
 
 _procs: dict[str, asyncio.subprocess.Process] = {}
 _stopping: set[str] = set()
-STOP_GRACE = 8.0      # seconds between SIGTERM and SIGKILL when you press Stop
+STOP_GRACE = 8.0      # seconds between asking and forcing when you press Stop
 LEFTOVER_GRACE = 3.0  # the same, for processes still running after the script exits
 
 
@@ -132,9 +131,9 @@ async def start(script: str, serials: list[str]) -> dict:
     s = settings()
     if not NAME_RE.match(script) or not (s.pf_dir / script).is_file():
         raise JobError(f"No script called {script} in {s.pf_dir}.")
-    py = s.pf_dir / "venv" / "bin" / "python"
+    py = venv_python(s.pf_dir / "venv")
     if not py.exists():
-        raise JobError(f"No Python env at {s.pf_dir}/venv. Run the installer.")
+        raise JobError(f"No Python env at {s.pf_dir / 'venv'}. Run the installer.")
     all_phones = not picks_phones(s.pf_dir / script)
     if all_phones:
         # It can't be limited, so it may touch every phone the lab knows about.
@@ -167,10 +166,9 @@ async def start(script: str, serials: list[str]) -> dict:
 
     log = open(logfile, "ab")  # append mode, so the dashboard's own notes can't overwrite output
     env = dict(os.environ, PF_SERIALS=",".join(serials), PYTHONUNBUFFERED="1")
-    proc = await asyncio.create_subprocess_exec(
+    proc = await procs.spawn(
         str(py), script, cwd=str(s.pf_dir), env=env,
-        stdin=asyncio.subprocess.DEVNULL, stdout=log, stderr=asyncio.subprocess.STDOUT,
-        start_new_session=True)
+        stdin=asyncio.subprocess.DEVNULL, stdout=log, stderr=asyncio.subprocess.STDOUT)
     _procs[job_id] = proc
     asyncio.create_task(_wait(job_id, proc, log))
     return job
@@ -184,53 +182,10 @@ def _note(job_id: str, text: str) -> None:
         pass
 
 
-def _group_members(pgid: int) -> list[int]:
-    """Live (non-zombie) processes in a process group, read from /proc."""
-    out = []
-    for d in Path("/proc").iterdir():
-        if not d.name.isdigit():
-            continue
-        try:
-            stat = (d / "stat").read_text()
-        except OSError:
-            continue
-        fields = stat[stat.rfind(")") + 2:].split()
-        if len(fields) > 2 and fields[2] == str(pgid) and fields[0] != "Z":
-            out.append(int(d.name))
-    return out
-
-
-def _signal_group(pgid: int, sig: int) -> None:
-    try:
-        os.killpg(pgid, sig)
-    except (ProcessLookupError, PermissionError):
-        pass
-
-
-async def _end_group(pgid: int, grace: float) -> int:
-    """SIGTERM the group, then SIGKILL whatever is left after `grace` seconds.
-    Returns how many processes had to be stopped."""
-    left = _group_members(pgid)
-    if not left:
-        return 0
-    count = len(left)
-    _signal_group(pgid, signal.SIGTERM)
-    deadline = time.monotonic() + grace
-    while _group_members(pgid) and time.monotonic() < deadline:
-        await asyncio.sleep(0.2)
-    if _group_members(pgid):
-        _signal_group(pgid, signal.SIGKILL)
-        for _ in range(25):
-            if not _group_members(pgid):
-                break
-            await asyncio.sleep(0.2)
-    return count
-
-
 async def _wait(job_id: str, proc: asyncio.subprocess.Process, log) -> None:
     code = await proc.wait()
     # The phones stay reserved until everything the script started has exited too.
-    leftovers = await _end_group(proc.pid, LEFTOVER_GRACE)
+    leftovers = await procs.end_group(proc.pid, LEFTOVER_GRACE)
     log.close()
     if leftovers:
         _note(job_id, f"Stopped {leftovers} process(es) the script left running.")
@@ -248,7 +203,7 @@ async def stop(job_id: str) -> None:
         raise JobError("That job isn't running." if not proc else "That job is already stopping.")
     _stopping.add(job_id)
     _note(job_id, "Stop requested.")
-    asyncio.create_task(_end_group(proc.pid, STOP_GRACE))
+    asyncio.create_task(procs.end_group(proc.pid, STOP_GRACE))
 
 
 def log_path(job_id: str) -> Path:

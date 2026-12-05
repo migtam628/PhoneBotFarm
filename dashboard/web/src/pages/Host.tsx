@@ -101,7 +101,9 @@ export default function HostPage() {
                 ) : h.tailscale.connected ? (
                   <span className="reading">{h.tailscale.ip}</span>
                 ) : (
-                  <span className="text-warn">Installed, not signed in. Run sudo tailscale up</span>
+                  <span className="text-warn">
+                    Installed, not signed in. {h.platform === "linux" || !h.platform ? "Run sudo tailscale up" : "Sign in from the Tailscale app"}
+                  </span>
                 )}
               </Row>
               <Row k="Up for">{duration(h.uptime)}</Row>
@@ -139,37 +141,41 @@ export default function HostPage() {
                   </span>
                 </Row>
               ))}
-              <Row k="STF">
-                {!h.stf.installed ? (
-                  <span className="text-muted">Docker isn't installed</span>
-                ) : h.stf.error ? (
-                  <span className="text-hot">{h.stf.error}</span>
-                ) : h.stf.containers.length ? (
-                  <span className="flex flex-col gap-0.5">
-                    {h.stf.containers.map((c) => (
-                      <span key={c.name} className="flex items-center gap-2">
-                        <Dot color={c.state === "running" ? "var(--color-ok)" : "var(--color-hot)"} className="size-2" />
-                        {c.name} <span className="text-muted">{c.status}</span>
-                      </span>
-                    ))}
-                    {h.stf.url && (
-                      <a className="mt-1 font-medium text-cobalt hover:underline" href={h.stf.url} target="_blank" rel="noreferrer">
-                        Open STF
-                      </a>
-                    )}
-                  </span>
-                ) : (
-                  <span className="text-muted">Not running</span>
-                )}
-              </Row>
+              {h.stf.supported !== false && (
+                <Row k="STF">
+                  {!h.stf.installed ? (
+                    <span className="text-muted">Docker isn't installed</span>
+                  ) : h.stf.error ? (
+                    <span className="text-hot">{h.stf.error}</span>
+                  ) : h.stf.containers.length ? (
+                    <span className="flex flex-col gap-0.5">
+                      {h.stf.containers.map((c) => (
+                        <span key={c.name} className="flex items-center gap-2">
+                          <Dot color={c.state === "running" ? "var(--color-ok)" : "var(--color-hot)"} className="size-2" />
+                          {c.name} <span className="text-muted">{c.status}</span>
+                        </span>
+                      ))}
+                      {h.stf.url && (
+                        <a className="mt-1 font-medium text-cobalt hover:underline" href={h.stf.url} target="_blank" rel="noreferrer">
+                          Open STF
+                        </a>
+                      )}
+                    </span>
+                  ) : (
+                    <span className="text-muted">Not running</span>
+                  )}
+                </Row>
+              )}
             </dl>
             <div className="flex flex-wrap gap-2">
               <button className="btn" disabled={!!busy} onClick={() => act("adb", "/api/host/restart-adb")} title="Fixes most offline phones">
                 {busy === "adb" ? "Restarting adb" : "Restart adb"}
               </button>
-              <button className="btn" disabled={!!busy || !h.stf.containers.length} onClick={() => act("stf", "/api/host/restart-stf")}>
-                {busy === "stf" ? "Restarting STF" : "Restart STF"}
-              </button>
+              {h.stf.supported !== false && (
+                <button className="btn" disabled={!!busy || !h.stf.containers.length} onClick={() => act("stf", "/api/host/restart-stf")}>
+                  {busy === "stf" ? "Restarting STF" : "Restart STF"}
+                </button>
+              )}
               <ConfirmButton label="Reboot host" confirm="Reboot the host now" disabled={!!busy} onConfirm={() => act("reboot", "/api/host/reboot")} />
             </div>
           </Section>

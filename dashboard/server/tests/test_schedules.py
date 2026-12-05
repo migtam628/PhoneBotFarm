@@ -1,6 +1,7 @@
 """Schedules: UI tests or a job at set times, with result alerts."""
 from __future__ import annotations
 
+import os
 import time
 from datetime import datetime, timezone
 
@@ -62,7 +63,8 @@ def test_scheduled_tests_run_and_report(client, lab, alerts):
     assert r.status_code == 200, r.text
     assert r.json()["message"] == "Added Nightly smoke: Fri at 2:00 AM (America/New_York)."
     sid = r.json()["id"]
-    assert oct((lab["state"] / "schedules.json").stat().st_mode & 0o777) == "0o600"
+    if os.name != "nt":  # on Windows the installer limits the whole state folder instead
+        assert oct((lab["state"] / "schedules.json").stat().st_mode & 0o777) == "0o600"
 
     assert client.portal.call(schedules.tick, FRI_0205) == [sid]
     assert client.portal.call(schedules.tick, FRI_0205) == []  # not twice

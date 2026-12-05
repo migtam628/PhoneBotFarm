@@ -14,9 +14,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import auth
-from .config import VERSION, WEB_DIST
+from .config import PLATFORM, VERSION, WEB_DIST
 from .routes import apps as app_routes, other, phones as phone_routes, schedules as schedule_routes, uitests as test_routes
-from .services import adb, apps, jobs, mapping, power, schedules, uitests
+from .services import adb, apps, host, jobs, mapping, power, schedules, uitests
 
 
 @asynccontextmanager
@@ -29,9 +29,12 @@ async def lifespan(_app: FastAPI):
         pass  # shown on the Phones and Host pages instead
     updates = asyncio.create_task(apps.run_forever())  # automatic app installs
     timer = asyncio.create_task(schedules.run_forever())  # scheduled test runs and jobs
+    health = host.start_health_timer()  # macOS and Windows; Linux uses pf-health.timer
     yield
     updates.cancel()
     timer.cancel()
+    if health:
+        health.cancel()
     for t in list(schedules._tasks):
         t.cancel()
     for t in apps._tasks.values():
@@ -70,6 +73,10 @@ async def security_headers(request: Request, call_next):
 
 
 # ---------- sign in ----------
+# How to set the password on the host. Windows has no sudo: an administrator terminal does it.
+PASSWD_COMMAND = "pf-dashboard-passwd" if PLATFORM == "windows" else "sudo pf-dashboard-passwd"
+
+
 class Login(BaseModel):
     password: str
 
@@ -77,7 +84,7 @@ class Login(BaseModel):
 @app.get("/api/session")
 async def session(request: Request):
     return {"authenticated": auth.token_valid(request.cookies.get(auth.COOKIE)),
-            "has_password": auth.has_password(), "version": VERSION}
+            "has_password": auth.has_password(), "version": VERSION, "passwd_command": PASSWD_COMMAND}
 
 
 @app.post("/api/login")
@@ -86,7 +93,7 @@ async def login(body: Login, request: Request):
     auth.throttle(ip)
     stored = auth.load_secrets().get("password_hash")
     if not stored:
-        raise HTTPException(400, "No dashboard password is set. On the host run: sudo pf-dashboard-passwd")
+        raise HTTPException(400, f"No dashboard password is set. On the host run: {PASSWD_COMMAND}")
     if not auth.check_password(body.password, stored):
         auth.record_failure(ip)
         raise HTTPException(401, "Wrong password.")

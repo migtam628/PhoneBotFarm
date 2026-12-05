@@ -1,31 +1,50 @@
-#!/usr/bin/env bash
-# pf-dashboard-passwd: set or reset the dashboard password. Signs everyone out.
-# Run on the host: sudo pf-dashboard-passwd
-set -euo pipefail
-# shellcheck source=host/lib/pf-lib.sh
-. "$(dirname "$(readlink -f "$0")")/../lib/pf-lib.sh"
+#!/usr/bin/env python3
+"""pf-dashboard-passwd: set or reset the dashboard password. Signs everyone out.
+Run on the host: sudo pf-dashboard-passwd (Linux and macOS), or from an
+administrator terminal on Windows."""
+import getpass
+import os
+import subprocess
+import sys
 
-case "${1:-}" in -h|--help) echo "Usage: sudo pf-dashboard-passwd    Set a new dashboard password."; exit 0;; esac
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import pflib  # noqa: E402
 
-APP=/opt/phonebotfarm/dashboard
-PY=$APP/venv/bin/python
-[ -x "$PY" ] || pf_die "The dashboard isn't installed. Run the PhoneBotFarm installer."
-LAB_USER=${PF_USER:-$(id -un)}
 
-if [ -n "${PF_DASHBOARD_PASSWORD:-}" ]; then
-  pw=$PF_DASHBOARD_PASSWORD
-else
-  read -r -s -p "New dashboard password (8+ characters): " pw; echo
-  read -r -s -p "Type it again: " pw2; echo
-  [ "$pw" = "$pw2" ] || pf_die "The passwords don't match."
-fi
-[ ${#pw} -ge 8 ] || pf_die "Use at least 8 characters."
+def main(argv: list[str]) -> int:
+    if pflib.wants_help(argv):
+        how = "pf-dashboard-passwd (as administrator)" if pflib.WINDOWS else "sudo pf-dashboard-passwd"
+        print(f"Usage: {how}    Set a new dashboard password.")
+        return 0
+    app = pflib.install_dir() / "dashboard"
+    py = pflib.venv_python(app / "venv")
+    if not py.exists():
+        pflib.die("The dashboard isn't installed. Run the PhoneBotFarm installer.")
+    lab_user = pflib.lab().user
 
-# The password file belongs to the lab user, so write it as that user.
-if [ "$(id -un)" = "$LAB_USER" ]; then
-  printf '%s\n' "$pw" | PYTHONPATH=$APP/server "$PY" -m app.auth set-password
-elif [ "$(id -u)" = 0 ]; then
-  printf '%s\n' "$pw" | sudo -u "$LAB_USER" -H env PYTHONPATH=$APP/server "$PY" -m app.auth set-password
-else
-  pf_die "Run it as $LAB_USER or with sudo."
-fi
+    pw = os.environ.get("PF_DASHBOARD_PASSWORD", "")
+    if not pw:
+        try:
+            pw = getpass.getpass("New dashboard password (8+ characters): ")
+            if getpass.getpass("Type it again: ") != pw:
+                pflib.die("The passwords don't match.")
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 1
+    if len(pw) < 8:
+        pflib.die("Use at least 8 characters.")
+
+    env = dict(os.environ, PYTHONPATH=str(app / "server"))
+    cmd = [str(py), "-m", "app.auth", "set-password"]
+    # The password file belongs to the lab user, so on Linux and macOS write it as that user.
+    if not pflib.WINDOWS and pflib.whoami() != lab_user:
+        if os.geteuid() != 0:
+            pflib.die(f"Run it as {lab_user} or with sudo.")
+        keep = [f"{k}={env[k]}" for k in ("PYTHONPATH", "PF_CONF", "PF_STATE_DIR") if env.get(k)]
+        cmd = ["sudo", "-u", lab_user, "-H", "env", *keep, *cmd]
+    # UTF-8 bytes, which app.auth reads whatever the console's code page.
+    return subprocess.run(cmd, input=(pw + "\n").encode("utf-8"), env=env).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

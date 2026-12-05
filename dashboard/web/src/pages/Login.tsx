@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { api } from "../api";
 
-export default function Login({ hasPassword, onSignedIn }: { hasPassword: boolean; onSignedIn: () => void }) {
+export default function Login({ hasPassword, passwdCommand, onSignedIn }: { hasPassword: boolean; passwdCommand: string; onSignedIn: () => void }) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -52,14 +52,14 @@ export default function Login({ hasPassword, onSignedIn }: { hasPassword: boolea
               {busy ? "Signing in" : "Sign in"}
             </button>
             <p className="mt-6 text-[0.9rem] text-muted">
-              Forgot it? On the host, run <code className="rounded bg-white px-1.5 py-0.5 text-ink">sudo pf-dashboard-passwd</code>
+              Forgot it? On the host, run <code className="rounded bg-white px-1.5 py-0.5 text-ink">{passwdCommand}</code>
             </p>
           </>
         ) : (
           <div className="rounded-lg border border-line bg-panel p-4">
             <p className="font-medium">No password is set yet.</p>
             <p className="mt-1 text-muted">
-              On the host, run <code className="rounded bg-white px-1.5 py-0.5 text-ink">sudo pf-dashboard-passwd</code>, then reload this page.
+              On the host, run <code className="rounded bg-white px-1.5 py-0.5 text-ink">{passwdCommand}</code>, then reload this page.
             </p>
           </div>
         )}
