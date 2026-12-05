@@ -29,7 +29,7 @@ Prices were checked on December 3, 2026. The "Price check" column in the CSV say
 1. Buy the gear (see the equipment list).
 2. Check and label each phone, PF-01 to PF-10, plus both cable ends and the hub port.
 3. Assemble and wire: hub port N goes to phone PF-N, and the hub, host and network gear all run off the UPS.
-4. Install Ubuntu Server 24.04 on the host and name it `pf-host`.
+4. Install Ubuntu Server 24.04 on the host and name it `pf-host` (or use a [Mac](#macos-host) or a [Windows PC](#windows-host)).
 5. Run the [one-command installer](#one-command-host-install).
 6. Set up each phone: 80% battery protection, USB debugging, no screen lock, auto updates off.
 7. `pf-map` to match serials to ports, then `pf-configure` to apply settings to all ten.
@@ -38,6 +38,8 @@ Prices were checked on December 3, 2026. The "Price check" column in the CSV say
 Expect about 7 hours in total. **Safety:** keep the 80% charge cap on, the fan running and gaps between phones. Check any battery that goes over 40 °C and unplug it at 45 °C.
 
 ## One-command host install
+
+The host can run Ubuntu, macOS or Windows. **Ubuntu Server 24.04 on the Beelink mini PC is the recommended setup** and the one the guide describes: it's the cheapest, it runs headless, and it's the only one that also gets the STF device lab. A Mac mini or a Windows PC you already have works too; see [macOS host](#macos-host) and [Windows host](#windows-host) below. Everything else (the dashboard, the `pf-*` commands, app installs, UI tests, schedules and alerts) works the same on all three.
 
 Install Ubuntu Server 24.04 on the mini PC first (guide 6.1). Then SSH in as your normal user and run:
 
@@ -71,6 +73,64 @@ curl -fsSL https://raw.githubusercontent.com/migtam628/PhoneBotFarm/main/install
 
 **What it can't do for you:** the BIOS power-loss setting (guide 6.1), the on-phone settings in guide 7.1 (battery protection, USB debugging, no screen lock, updates off, "Always allow"), and the router and access point VLAN setup (guide 11).
 
+### macOS host
+
+On a Mac (a Mac mini is ideal; a laptop works but can't restart by itself after a power cut), open Terminal as your normal user and run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/migtam628/PhoneBotFarm/main/install-mac.sh | bash
+```
+
+It asks for your password when it needs sudo, installs Homebrew if it's missing, and sets up the same lab as on Ubuntu, minus STF:
+
+| Step | What it sets up |
+|---|---|
+| Homebrew | Python 3.12 and Java 17 |
+| adb | Google's latest platform-tools in `/opt/platform-tools`, linked in `/usr/local/bin` |
+| Power | Never sleeps (the display still turns off), and starts again after a power cut |
+| `~/pf`, commands, Maestro | The same as on Ubuntu |
+| Dashboard | Port 8080, started at boot by a LaunchDaemon (`com.phonebotfarm.dashboard`) as your user, with nobody logged in. It also runs the 10-minute health check |
+| Tailscale | The command-line version, which runs as a system service; run `sudo tailscale up` once |
+
+Options: `--phones N  --alert-url URL  --hostname pf-host  --no-dashboard  --dashboard-port N  --dashboard-password PW  --no-maestro  --no-tailscale  --yes  --dry-run`. Its log is `/tmp/phonebotfarm-install.log`.
+
+Turn on **Screen Sharing** or **Remote Login** in System Settings > General > Sharing if you want to reach the Mac without a screen attached.
+
+### Windows host
+
+On Windows 10 or 11, open **PowerShell** with **Run as administrator**, signed in as the account that will own the lab, and run:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/migtam628/PhoneBotFarm/main/install.ps1)))
+```
+
+Nothing needs WSL. It sets up:
+
+| Step | What it sets up |
+|---|---|
+| Python | Python 3.12 for all users, from python.org (or the one you already have) |
+| adb | Google's latest platform-tools in `C:\Program Files\PhoneBotFarm\platform-tools`, added to PATH |
+| Power | No sleep on mains power, and USB selective suspend off so idle phones don't drop |
+| `~/pf`, commands | The same as on Ubuntu, in `%USERPROFILE%\pf`. The `pf-*` commands work in any new PowerShell or Command Prompt window |
+| Maestro | Java 17 (Eclipse Temurin) and Maestro 2.13.0, pinned and checksum-checked, in `C:\Program Files\PhoneBotFarm` |
+| Dashboard | Port 8080, started at boot by the **PhoneBotFarm Dashboard** scheduled task as your account, with nobody logged in. It also runs the 10-minute health check. Windows Firewall allows it on private networks and from Tailscale |
+| Tailscale | Installed with winget; run `tailscale up --unattended` once |
+
+Options go after the command, for example `-Phones 10 -Yes`: `-Phones N  -AlertUrl URL  -ComputerName pf-host  -NoDashboard  -DashboardPort N  -DashboardPassword PW  -NoMaestro  -NoTailscale  -Yes  -DryRun  -Help`. From a copy of the repo, run `powershell -ExecutionPolicy Bypass -File .\install.ps1`.
+
+Two Windows extras: Samsung phones need [Samsung's USB driver](https://developer.samsung.com/android-usb-driver), and Windows Update can restart the PC in the middle of a nightly run, so set **Active hours** (or pause updates) in Settings > Windows Update. If your network is set to **Public**, other computers on the LAN can't open the dashboard until you set it to **Private**.
+
+### Where files go
+
+| | Ubuntu | macOS | Windows |
+|---|---|---|---|
+| Settings | `/etc/phonebotfarm.conf` | `/Library/Application Support/PhoneBotFarm/phonebotfarm.conf` | `C:\ProgramData\PhoneBotFarm\phonebotfarm.conf` |
+| Private data (password hash, builds, results) | `/var/lib/phonebotfarm` | `/Library/Application Support/PhoneBotFarm/state` | `C:\ProgramData\PhoneBotFarm\state` |
+| Programs | `/opt/phonebotfarm` | `/opt/phonebotfarm` | `C:\Program Files\PhoneBotFarm` |
+| Dashboard log | `journalctl -u pf-dashboard` | `/Library/Logs/PhoneBotFarm/dashboard.log` | `C:\ProgramData\PhoneBotFarm\logs\dashboard.log` |
+
+The rest of this page uses the Ubuntu paths.
+
 ### After the install
 
 1. Reboot so the USB and group changes take effect.
@@ -84,21 +144,23 @@ Before you rely on the lab, work through the [production checklist](docs/product
 
 ### Commands
 
+The commands are small Python programs, so they work the same on Ubuntu, macOS and Windows.
+
 | Command | What it does |
 |---|---|
 | `pf-status` | One screen for every phone: state, model, Android version, battery, temperature, plus a fix hint for any problem |
 | `pf-map` | Guided port mapping: unplug each cable when asked, and it writes `phones.csv` |
 | `pf-configure [PF-03 ...]` | Applies the lab settings to every phone (or just the ones you name) |
-| `pf-health` | Logs battery and temperature and sends an alert if a phone is offline or hot. Runs every 10 min |
+| `pf-health` | Logs battery and temperature and sends an alert if a phone is offline or hot. Runs every 10 min (a systemd timer on Ubuntu; the dashboard runs it on macOS and Windows) |
 | `pf-run [job.py]` | Runs an automation script with the lab's Python env (default: `run_all.py`) |
 | `pf-reboot-all` | Reboots the phones one at a time, one per minute (weekly maintenance) |
 | `pf-dashboard-passwd` | Sets a new dashboard password and signs everyone out. Use it if you forget the password |
 
-Alerts go to `ALERT_URL` in `/etc/phonebotfarm.conf` (an n8n webhook, for example) as a POST with a `text` field.
+Alerts go to `ALERT_URL` in the settings file (an n8n webhook, for example) as a POST with a `text` field.
 
 ## The dashboard
 
-The installer sets up a web control panel on the host, so after the install you can run the lab from a browser on your Mac, phone or tablet instead of SSH. It runs as the lab user, starts at boot (`pf-dashboard.service`), and listens on port 8080.
+The installer sets up a web control panel on the host, so after the install you can run the lab from a browser on your Mac, phone or tablet instead of SSH. It runs as the lab user, starts at boot (`pf-dashboard.service` on Ubuntu, a LaunchDaemon on macOS, a scheduled task on Windows), and listens on port 8080.
 
 ![Phones page](docs/dashboard/phones.png)
 
@@ -110,8 +172,8 @@ The installer sets up a web control panel on the host, so after the install you 
 | **Tests** | Run your Maestro UI tests on the phones you pick, all at once, now or on a schedule (every night at 2 AM, say). Each phone gets the newest build of your app first, its screen is recorded and its log saved, and the results show which flow failed on which phone, with the screenshot, video and logs |
 | **Jobs** | Run `run_all.py` or any script you upload on the phones you pick, watch the log live, stop it (along with anything it started), and see past runs. Schedule a script to run by itself on set days and times. A phone runs one job at a time. A script that doesn't read `PF_SERIALS` runs on every phone, and the page says so |
 | **Health** | Battery temperature and level charts for the last 6 hours, 24 hours or 7 days, with the warn and unplug lines, plus the alert history |
-| **Host** | The mini PC's address, Tailscale, load, memory, disk and services. Restart adb or STF, or reboot the host. If the hub is on a TP-Link Kasa EP25 smart plug, see its power draw and power-cycle the hub |
-| **Settings** | Phone count, temperature limits and alert webhook (written to `/etc/phonebotfarm.conf`), the smart plug, and the password |
+| **Host** | The mini PC's address, Tailscale, load, memory, disk and services. Restart adb or STF (Ubuntu only), or reboot the host. If the hub is on a TP-Link Kasa EP25 smart plug, see its power draw and power-cycle the hub |
+| **Settings** | Phone count, temperature limits and alert webhook (written to the settings file), the smart plug, and the password |
 
 | Screen control | Health history | On a phone |
 |---|---|---|
@@ -158,13 +220,13 @@ Both the **Tests** and **Jobs** pages have a **Schedules** panel. Press **Add sc
 - **Run now** starts a schedule straight away with its own settings, which is a quick way to check one. **Turn off** pauses it and keeps its settings.
 - **Variables.** Unlike a run started by hand, a test schedule saves its variables, in `/var/lib/phonebotfarm/schedules.json`, readable only by the lab user. Use a test account, not a real one.
 
-**Signing in.** There's one password. The installer asks for it, takes `--dashboard-password` (or `PF_DASHBOARD_PASSWORD`), or makes a random one and prints it at the end. Run `sudo pf-dashboard-passwd` on the host to change it. Sessions last 12 hours, and after five wrong passwords in five minutes, that device has to wait a few minutes before trying again.
+**Signing in.** There's one password. The installer asks for it, takes `--dashboard-password` (or `PF_DASHBOARD_PASSWORD`), or makes a random one and prints it at the end. Run `sudo pf-dashboard-passwd` on the host to change it (on Windows, `pf-dashboard-passwd` in an administrator PowerShell). Sessions last 12 hours, and after five wrong passwords in five minutes, that device has to wait a few minutes before trying again.
 
 **Keep it private.** Open it on your LAN or over Tailscale (`http://pf-host:8080` from any device on your tailnet). Never port-forward it on the router: anyone who gets in can control the phones and reboot the host.
 
-**What it can do as root.** Only two things, through `/etc/sudoers.d/phonebotfarm-dashboard`: restart the adb service and reboot the host. Everything else runs as the lab user. The Settings page can edit `/etc/phonebotfarm.conf`, so the `pf-*` commands read that file as plain `KEY=value` lines and never run it as a script.
+**What it can do as root.** Only two things, through `/etc/sudoers.d/phonebotfarm-dashboard`: restart the adb service and reboot the host. On macOS the only root action is the reboot; on Windows the dashboard runs as a standard (not elevated) task and reboots with `shutdown /r`. Everything else runs as the lab user. The Settings page can edit `/etc/phonebotfarm.conf`, so the `pf-*` commands read that file as plain `KEY=value` lines and never run it as a script.
 
-Its private data (password hash, session key, smart plug login, GitHub token, job logs, app builds, test results, schedules) is in `/var/lib/phonebotfarm`, readable only by the lab user.
+Its private data (password hash, session key, smart plug login, GitHub token, job logs, app builds, test results, schedules) is in `/var/lib/phonebotfarm`, readable only by the lab user. On Windows the installer limits the state folder to the lab user, SYSTEM and administrators.
 
 ### Trying it or changing it
 
@@ -184,21 +246,25 @@ npm run dev        # hot reload on :5173, talks to the server on :8080
 npm run build      # rebuild dist/ before you commit
 ```
 
-Server tests use a fake `adb` and a fake Maestro, so they run anywhere: `cd dashboard/server && .venv/bin/pip install pytest httpx && .venv/bin/python -m pytest tests`. The web app's tests run with `npm test`.
+Server tests use a fake `adb` and a fake Maestro (both Python), so they run on Linux, macOS and Windows: `cd dashboard/server && .venv/bin/pip install pytest httpx && .venv/bin/python -m pytest tests`. The web app's tests run with `npm test`.
 
-Every pull request runs the checks in `.github/workflows/checks.yml`: the server and web tests, a check that `dist/` matches the source, `shellcheck`, and a real install on a fresh Ubuntu 24.04 machine. That last check installs twice, makes sure the services are running and Maestro works, then signs in to the dashboard, saves a setting, uploads an app build and resets the password. Merge only when the checks are green.
+Every pull request runs the checks in `.github/workflows/checks.yml`: the server tests on Ubuntu, macOS and Windows, the web tests, a check that `dist/` matches the source, `shellcheck` and a PowerShell parse check, and real installs on fresh Ubuntu 24.04, macOS and Windows machines. Each install check installs twice, makes sure the dashboard is running as a boot service and Maestro works, then signs in, saves a setting, uploads an app build and resets the password. Merge only when the checks are green.
 
-### Viewing a phone from your Mac
+### Viewing a phone from your Mac or PC
 
 For smooth, full-speed control of one phone, use scrcpy instead of the dashboard's Screen page. `mac/pf-view.sh` opens the SSH tunnel to the host, runs scrcpy on the phone you pick (`./pf-view.sh PF-03`), and closes the tunnel when you close the window. The first time, it installs scrcpy and adb with Homebrew if they're missing. Set `PF_HOST=you@pf-host` if your SSH login differs.
+
+On a Windows PC, `windows\pf-view.ps1` does the same (`.\pf-view.ps1 PF-03`, or `-HostName you@pf-host`) and installs scrcpy and Google's adb with winget. A Windows host needs **OpenSSH Server** turned on (Settings > System > Optional features) for either script to reach it.
 
 ## Repo layout
 
 ```
-install.sh         one-command host installer
+install.sh         one-command host installer (Ubuntu)
+install-mac.sh     the same for macOS
+install.ps1        the same for Windows (PowerShell)
 host/
-  bin/             pf-status, pf-map, pf-configure, pf-health, pf-run, pf-reboot-all, pf-dashboard-passwd
-  lib/pf-lib.sh    shared helpers for the pf-* commands
+  bin/             pf-status, pf-map, pf-configure, pf-health, pf-run, pf-reboot-all, pf-dashboard-passwd (Python)
+  lib/pflib.py     shared helpers for the pf-* commands: settings, adb, paths on each OS
   pf/run_all.py    example job (guide 10.1)
   pf/flows/        example Maestro UI test
   stf/             STF docker-compose template
@@ -207,6 +273,7 @@ dashboard/
   web/             React app (src/) and the built copy the host serves (dist/)
   dev/demo.py      the dashboard with a simulated 10-phone lab
 mac/pf-view.sh     view a phone from your Mac over SSH
+windows/pf-view.ps1  the same from a Windows PC
 docs/              the three PDFs, and dashboard screenshots
 equipment/         equipment.csv
 source/

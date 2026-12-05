@@ -4,6 +4,19 @@ Work through this once when the hardware arrives, in order. Each step says what 
 
 You need: the Beelink mini PC with Ubuntu Server 24.04 installed (guide 6.1), the powered hub on the Kasa plug, the UPS, the phones set up by hand (guide 7.1), and your Mac on the same network.
 
+**On a Mac or Windows host** the steps are the same except for these swaps. Steps that say "over SSH" mean Terminal on the Mac or PowerShell on the PC.
+
+| Step | macOS host | Windows host |
+|---|---|---|
+| 1. Power after a power cut | The installer sets it; `pmset -g` shows `autorestart 1` (a laptop can't do this, so keep it on the UPS) | The BIOS setting, the same as on the mini PC |
+| 2. Install | `install-mac.sh` in Terminal ([README](../README.md#macos-host)) | `install.ps1` in an administrator PowerShell ([README](../README.md#windows-host)). Open a new window afterwards so the `pf-*` commands are found |
+| 3. Services | `sudo launchctl print system/com.phonebotfarm.dashboard \| grep state` says `running`. There's no separate adb or health service: the dashboard starts adb and runs the health check every 10 minutes | `Get-ScheduledTask "PhoneBotFarm Dashboard"` says `Running` (same note) |
+| 3. Clock | System Settings > General > Date & Time: set automatically | Settings > Time & language: set automatically |
+| 3. STF | Skip: STF is Ubuntu only. Use the dashboard's Screen page | Skip, the same |
+| 3. Memory and disk | Activity Monitor and Finder instead of `free` and `df` | Task Manager and File Explorer instead |
+| 9. Restart the dashboard | `sudo launchctl kickstart -k system/com.phonebotfarm.dashboard` | `Stop-ScheduledTask "PhoneBotFarm Dashboard"`, then `Start-ScheduledTask "PhoneBotFarm Dashboard"` |
+| 10. Weekly phone reboot | `crontab -e`, the same line as on Ubuntu | A weekly task in Task Scheduler that runs `pf-reboot-all.cmd --yes` from `C:\Program Files\PhoneBotFarm\bin` |
+
 ## 1. Power and the BIOS
 
 - [ ] The mini PC, hub and access point are plugged into the UPS's **battery** outlets, not the surge-only ones.
@@ -85,7 +98,7 @@ Do each once now, so a real failure isn't the first time.
 
 ## 10. Weekly upkeep
 
-- [ ] Run `pf-reboot-all` once a week (it restarts the phones one per minute). A Jobs schedule can't do it, since it's a host command; add it to the lab user's crontab instead: `crontab -e`, then `0 4 * * 0 /usr/local/bin/pf-reboot-all`.
+- [ ] Run `pf-reboot-all` once a week (it restarts the phones one per minute). A Jobs schedule can't do it, since it's a host command; add it to the lab user's crontab instead: `crontab -e`, then `0 4 * * 0 /usr/local/bin/pf-reboot-all --yes` (without `--yes` it waits for a yes that cron can't give, and cancels).
 - [ ] Glance at the **Health** charts for a phone that runs hotter than the rest, or a battery that drains.
 - [ ] Run the installer again about once a month to update adb and the dashboard. It keeps your files and settings.
 - [ ] Check `df -h /`. Test results keep the last 50 runs and builds keep the last 3 per app, so disk use should stay flat.

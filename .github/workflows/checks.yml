@@ -259,7 +259,7 @@ jobs:
       - name: Dashboard signs in and answers with no phones attached
         shell: bash
         run: |
-          CONF="$(cygpath "$PROGRAMDATA")/PhoneBotFarm/phonebotfarm.conf"
+          CONF="/c/ProgramData/PhoneBotFarm/phonebotfarm.conf"
           for i in $(seq 30); do curl -fs localhost:8080/api/session >/dev/null && break; sleep 1; done
           curl -fs localhost:8080/ | grep -q '<div id="root">'
           code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"password":"wrong-password"}' localhost:8080/api/login)
@@ -281,7 +281,7 @@ jobs:
       - name: Maestro is installed and the Tests page sees it
         shell: bash
         run: |
-          test "$(tr -d '\r\n' < "$(cygpath "$PROGRAMFILES")/PhoneBotFarm/maestro/VERSION")" = 2.13.0
+          test "$(tr -d '\r\n' < "/c/Program Files/PhoneBotFarm/maestro/VERSION")" = 2.13.0
           curl -fs -c jar -H 'Content-Type: application/json' -d "{\"password\":\"$PW\"}" localhost:8080/api/login >/dev/null
           curl -fs -b jar localhost:8080/api/tests | python -c 'import json,sys; d=json.load(sys.stdin); assert d["maestro"]["installed"] and d["maestro"]["version"] == "2.13.0", d["maestro"]; assert [f["file"] for f in d["flows"]] == ["example_settings.yaml"], d["flows"]; print("maestro:", d["maestro"])'
           curl -s -b jar -H 'X-PF-Request: 1' -H 'Content-Type: application/json' -d '{}' localhost:8080/api/tests/runs | grep -q "No phones are ready"
