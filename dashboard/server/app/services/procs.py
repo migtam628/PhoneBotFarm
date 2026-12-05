@@ -6,7 +6,8 @@ everything it started, including children that outlive it.
 - Linux and macOS: a new session. The group id is the leader's pid, and members are the
   live processes with that group id.
 - Windows: a Job Object. Every process the leader starts joins it automatically, even
-  after the leader has exited, and the whole job can be ended at once.
+  after the leader has exited, and the whole job can be ended at once. There is no
+  grace period on Windows: Stop ends the programs straight away.
 
 Groups are keyed by the leader's pid, which callers already have as proc.pid.
 """
@@ -48,31 +49,26 @@ def members(pid: int) -> int:
 
 
 def signal_group(pid: int, sig: int) -> None:
-    """Ask the group to stop (SIGTERM or SIGINT), or force it (SIGKILL)."""
+    """Ask the group to stop (SIGTERM or SIGINT), or force it (SIGKILL).
+
+    Windows has no polite equivalent that is safe here: Ctrl+Break only reaches programs
+    sharing the dashboard's console, and sent to a group whose leader has exited it can
+    reach the dashboard itself. So on Windows every signal ends the group at once."""
     if not WINDOWS:
         try:
             os.killpg(pid, sig)
         except (ProcessLookupError, PermissionError):
             pass
         return
-    if sig == getattr(signal, "SIGKILL", 9):
-        job = _jobs.get(pid)
-        if job:
-            job.terminate()
-        else:
-            for p in _tree(pid):
-                try:
-                    p.kill()
-                except psutil.Error:
-                    pass
+    job = _jobs.get(pid)
+    if job:
+        job.terminate()
         return
-    # The nearest thing to SIGTERM: Ctrl+Break to the console group the leader started.
-    # It only reaches programs that share the dashboard's console, so Stop always
-    # follows it up with a forced end after the grace period.
-    try:
-        os.kill(pid, signal.CTRL_BREAK_EVENT)
-    except OSError:
-        pass
+    for p in _tree(pid):
+        try:
+            p.kill()
+        except psutil.Error:
+            pass
 
 
 async def end_group(pid: int, grace: float) -> int:
