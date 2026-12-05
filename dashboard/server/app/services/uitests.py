@@ -96,7 +96,9 @@ def maestro_command(path: str) -> list[str]:
     arguments, so a test value (-e KEY=value) holding & or | could run commands."""
     if WINDOWS and path.lower().endswith((".bat", ".cmd")):
         home = Path(path).resolve().parent.parent
-        return [_java(), "--enable-native-access=ALL-UNNAMED", "-classpath", str(home / "lib" / "*"), "maestro.cli.AppKt"]
+        # UTF-8 output, so the ✅/❌ lines in the run log survive Windows' default code page.
+        return [_java(), "--enable-native-access=ALL-UNNAMED", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8",
+                "-classpath", str(home / "lib" / "*"), "maestro.cli.AppKt"]
     return program(path)
 
 

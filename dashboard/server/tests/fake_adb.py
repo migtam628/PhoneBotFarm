@@ -16,6 +16,26 @@ from pathlib import Path
 F = Path(os.environ["FAKE"])
 
 
+def append(path: Path, line: str) -> None:
+    """Append one line to a log several fake processes write at once. Windows appends
+    aren't atomic, so there a lock directory (only one process can create it) guards it."""
+    lock, got = path.with_name(path.name + ".lock"), False
+    if os.name == "nt":
+        for _ in range(500):
+            try:
+                os.mkdir(lock)
+                got = True
+                break
+            except OSError:
+                time.sleep(0.01)
+    try:
+        with open(path, "a", encoding="utf-8", newline="\n") as f:
+            f.write(line)
+    finally:
+        if got:
+            os.rmdir(lock)
+
+
 def out(text: str) -> None:
     sys.stdout.buffer.write(text.encode())  # bytes, so "\r\n" stays as the phone sends it
     sys.stdout.buffer.flush()
@@ -27,8 +47,7 @@ def err(text: str) -> None:
 
 
 def log(serial: str, args: list[str]) -> None:
-    with open(F / "log", "a", encoding="utf-8", newline="\n") as f:
-        f.write(f"{serial} {' '.join(args)}\n")
+    append(F / "log", f"{serial} {' '.join(args)}\n")
 
 
 def devices() -> list[list[str]]:

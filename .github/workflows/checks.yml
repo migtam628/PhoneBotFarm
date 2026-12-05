@@ -67,7 +67,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - run: shellcheck -S warning install.sh mac/*.sh
+      - run: shellcheck -S warning install.sh install-mac.sh mac/*.sh
 
   install:
     name: Real install on Ubuntu 24.04

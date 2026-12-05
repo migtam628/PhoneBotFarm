@@ -470,7 +470,9 @@ async def add_upload(app_id: str, src: Path, filename: str) -> str:
     with open(src, "rb") as f:
         while chunk := f.read(1024 * 1024):
             digest.update(chunk)
-    tmp = Path(tempfile.mkstemp(suffix=".part", dir=folder)[1])
+    fd, name = tempfile.mkstemp(suffix=".part", dir=folder)
+    os.close(fd)  # Windows can't rename a file that is still open
+    tmp = Path(name)
     shutil.copyfile(src, tmp)
     try:
         build = _store(app_id, tmp, digest.hexdigest(), src.stat().st_size, origin=f"Uploaded {filename}")
