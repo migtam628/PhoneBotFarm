@@ -259,6 +259,7 @@ jobs:
       - name: Dashboard signs in and answers with no phones attached
         shell: bash
         run: |
+          set -x
           CONF="/c/ProgramData/PhoneBotFarm/phonebotfarm.conf"
           for i in $(seq 30); do curl -fs localhost:8080/api/session >/dev/null && break; sleep 1; done
           curl -fs localhost:8080/ | grep -q '<div id="root">'
@@ -317,5 +318,9 @@ jobs:
         shell: powershell
         run: |
           Get-Content "$env:ProgramData\PhoneBotFarm\logs\dashboard.log" -ErrorAction SilentlyContinue
+          [IO.File]::WriteAllText("$PWD\login.json", (@{ password = $env:PW } | ConvertTo-Json -Compress))
           Get-Content "$env:TEMP\phonebotfarm-install.log.detail" -Tail 80 -ErrorAction SilentlyContinue
           Get-ScheduledTaskInfo -TaskName "PhoneBotFarm Dashboard" -ErrorAction SilentlyContinue | Format-List
+          Get-ChildItem "$env:ProgramData\PhoneBotFarm\state" -ErrorAction SilentlyContinue | Format-Table Name, Length
+          curl.exe -sv http://127.0.0.1:8080/ 2>&1 | Select-Object -First 30
+          curl.exe -sv -H "Content-Type: application/json" --data-binary "@login.json" http://127.0.0.1:8080/api/login 2>&1 | Select-Object -Last 15
