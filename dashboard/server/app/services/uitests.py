@@ -75,7 +75,9 @@ def maestro() -> str:
         places = [own, Path.home() / ".maestro" / "bin" / "maestro.bat"]
     else:
         places = [Path("/opt/maestro/bin/maestro"), Path.home() / ".maestro" / "bin" / "maestro"]
-    for cand in (os.environ.get("PF_MAESTRO", ""), shutil.which("maestro") or "", *map(str, places)):
+    # The installer's own copy before PATH: on Windows, PATH has the installer's maestro.cmd
+    # shim, and the dashboard needs the real folder (its lib/ and VERSION file).
+    for cand in (os.environ.get("PF_MAESTRO", ""), *map(str, places), shutil.which("maestro") or ""):
         if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
             return cand
     return ""
@@ -94,8 +96,8 @@ def maestro_command(path: str) -> list[str]:
     """The command that starts Maestro. On Windows it starts Java directly, the way
     maestro.bat would, instead of going through the .bat: cmd.exe re-reads a .bat's
     arguments, so a test value (-e KEY=value) holding & or | could run commands."""
-    if WINDOWS and path.lower().endswith((".bat", ".cmd")):
-        home = Path(path).resolve().parent.parent
+    home = Path(path).resolve().parent.parent
+    if WINDOWS and path.lower().endswith((".bat", ".cmd")) and (home / "lib").is_dir():
         # UTF-8 output, so the ✅/❌ lines in the run log survive Windows' default code page.
         return [_java(), "--enable-native-access=ALL-UNNAMED", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8",
                 "-classpath", str(home / "lib" / "*"), "maestro.cli.AppKt"]

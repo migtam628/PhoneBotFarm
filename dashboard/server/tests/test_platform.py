@@ -180,6 +180,7 @@ def test_maestro_on_windows_starts_java_not_the_bat(monkeypatch, tmp_path):
     bat = tmp_path / "maestro" / "bin" / "maestro.bat"
     bat.parent.mkdir(parents=True)
     bat.write_text("@echo off\n")
+    (tmp_path / "maestro" / "lib").mkdir()
     java_home = tmp_path / "jre"
     (java_home / "bin").mkdir(parents=True)
     (java_home / "bin" / "java.exe").write_text("")
@@ -192,6 +193,27 @@ def test_maestro_on_windows_starts_java_not_the_bat(monkeypatch, tmp_path):
     monkeypatch.setattr(uitests, "WINDOWS", False)
     assert uitests.maestro_command("/opt/maestro/bin/maestro") == ["/opt/maestro/bin/maestro"]
     assert uitests.maestro_command("x/fake.py") == [sys.executable, "x/fake.py"]
+
+
+def test_the_installed_maestro_wins_over_one_on_path(monkeypatch, tmp_path):
+    """On Windows the installer puts a maestro.cmd shim on PATH for people to use; the
+    dashboard must find the real install, whose folder has lib/ and the VERSION file."""
+    own = tmp_path / "pf" / "PhoneBotFarm" / "maestro" / "bin" / "maestro.bat"
+    own.parent.mkdir(parents=True)
+    own.write_text("@echo off\n")
+    own.chmod(0o755)
+    (own.parent.parent / "VERSION").write_text("2.13.0\n")
+    shims = tmp_path / "shims"
+    shims.mkdir()
+    for name in ("maestro", "maestro.cmd"):
+        (shims / name).write_text("@echo off\n")
+        (shims / name).chmod(0o755)
+    monkeypatch.setattr(uitests, "WINDOWS", True)
+    monkeypatch.setenv("ProgramFiles", str(tmp_path / "pf"))
+    monkeypatch.setenv("PATH", str(shims) + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.delenv("PF_MAESTRO", raising=False)
+    assert uitests.maestro() == str(own)
+    assert uitests.maestro_info()["version"] == "2.13.0"
 
 
 def test_health_timer_runs_only_off_linux(monkeypatch):
