@@ -26,8 +26,15 @@ PT_URL="https://dl.google.com/android/repository/platform-tools-latest-darwin.zi
 MAESTRO_VERSION=2.13.0
 MAESTRO_URL="https://github.com/mobile-dev-inc/Maestro/releases/download/cli-$MAESTRO_VERSION/maestro.zip"
 MAESTRO_SHA256=ccc536679ed35e3a84b7e9e5c364f2371204c291fb331fec8c00e3e496dda5ff
-PY_FORMULA="python@3.12"
-JAVA_FORMULA="openjdk@17"
+# Python from python.org (the last 3.12 with a macOS installer; also used by install.ps1).
+# The package is signed by the Python Software Foundation (team BMM5U3QVKW) and pinned here.
+PY_VERSION=3.12.10
+PY_PKG_URL="https://www.python.org/ftp/python/$PY_VERSION/python-$PY_VERSION-macos11.pkg"
+PY_PKG_SHA256=8373e58da4ea146b3eb1c1f9834f19a319440b6b679b06050b1f9ee3237aa8e4
+PY="/Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12"
+# Java 17 for Maestro: Eclipse Temurin's latest 17 runtime, checked against Adoptium's checksum.
+JAVA_API="https://api.adoptium.net/v3/assets/latest/17/hotspot?image_type=jre&os=mac&vendor=eclipse&architecture="
+JAVA_DIR="/Library/Java/JavaVirtualMachines/phonebotfarm-temurin-17.jre"
 DATA_DIR="/Library/Application Support/PhoneBotFarm"
 CONF="$DATA_DIR/phonebotfarm.conf"
 STATE_DIR="$DATA_DIR/state"
@@ -142,7 +149,7 @@ parse_args() {
 preflight() {
   printf '%sPhoneBotFarm host installer for macOS%s\n' "$B" "$N"
   [ "$(uname -s)" = Darwin ] || die "This installer is for macOS. On Ubuntu use install.sh; on Windows use install.ps1."
-  [ "$(id -u)" != 0 ] || die "Run this as your normal user, not with sudo (Homebrew refuses to run as root). It asks for your password when it needs it."
+  [ "$(id -u)" != 0 ] || die "Run this as your normal user, not with sudo. It asks for your password when it needs it."
   PF_USER=$(id -un)
   PF_HOME=$HOME
   PF_DIR="$PF_HOME/pf"
@@ -160,29 +167,48 @@ preflight() {
   ask "Continue?" y || { echo "Cancelled."; exit 0; }
 }
 
-step_packages() {
-  step "Homebrew packages"
-  if ! have brew; then
-    for b in /opt/homebrew/bin/brew /usr/local/bin/brew; do [ -x "$b" ] && eval "$("$b" shellenv)" && break; done
-  fi
-  if ! have brew; then
-    if [ "$DRY_RUN" = 1 ]; then run install Homebrew
-    else
-      info "Installing Homebrew (a few minutes)..."
-      quiet env NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-      for b in /opt/homebrew/bin/brew /usr/local/bin/brew; do [ -x "$b" ] && eval "$("$b" shellenv)" && break; done
-      have brew || die "Homebrew didn't install. See https://brew.sh"
-      ok "Homebrew installed"
+# A venv made from this installer's Python (older versions of it used Homebrew's).
+venv_ok() { [ -x "$1/bin/python" ] && grep -qx "home = $(dirname "$PY")" "$1/pyvenv.cfg" 2>/dev/null; }
+
+step_python() {
+  step "Python $PY_VERSION from python.org"
+  # Homebrew isn't used: on many Macs it has no ready-made packages and tries to compile.
+  if [ -x "$PY" ] && "$PY" -c 'import sys, ssl, venv; assert sys.version_info[:2] == (3, 12)' >/dev/null 2>&1; then
+    ok "Python $("$PY" -c 'import platform; print(platform.python_version())') already installed"
+  else
+    local tmp; tmp=$(mktemp -d)
+    run curl -fsSL -o "$tmp/python.pkg" "$PY_PKG_URL"
+    if [ "$DRY_RUN" != 1 ] && ! echo "$PY_PKG_SHA256  $tmp/python.pkg" | shasum -a 256 -c - >/dev/null 2>&1; then
+      rm -rf "$tmp"
+      die "The Python download didn't match its checksum. Run the installer again."
     fi
+    # Only Python and pip: no IDLE apps, no /usr/local/bin/python3 links, no shell profile edits.
+    cat > "$tmp/choices.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<array>
+  <dict><key>choiceIdentifier</key><string>org.python.Python.PythonApplications-3.12</string><key>choiceAttribute</key><string>selected</string><key>attributeSetting</key><integer>0</integer></dict>
+  <dict><key>choiceIdentifier</key><string>org.python.Python.PythonUnixTools-3.12</string><key>choiceAttribute</key><string>selected</string><key>attributeSetting</key><integer>0</integer></dict>
+  <dict><key>choiceIdentifier</key><string>org.python.Python.PythonDocumentation-3.12</string><key>choiceAttribute</key><string>selected</string><key>attributeSetting</key><integer>0</integer></dict>
+  <dict><key>choiceIdentifier</key><string>org.python.Python.PythonProfileChanges-3.12</string><key>choiceAttribute</key><string>selected</string><key>attributeSetting</key><integer>0</integer></dict>
+</array>
+</plist>
+EOF
+    quiet sudo installer -pkg "$tmp/python.pkg" -target / -applyChoiceChangesXML "$tmp/choices.plist"
+    rm -rf "$tmp"
+    [ -x "$PY" ] || [ "$DRY_RUN" = 1 ] || die "Python didn't install: $PY is missing."
+    ok "Python $PY_VERSION installed in /Library/Frameworks (your python3 command is unchanged)"
   fi
-  BREW_PREFIX=$(brew --prefix 2>/dev/null || echo /opt/homebrew)
-  local pkgs="$PY_FORMULA"
-  [ "$DO_MAESTRO" = 1 ] && pkgs="$pkgs $JAVA_FORMULA"
-  # shellcheck disable=SC2086
-  quiet env HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet $pkgs
-  PY="$BREW_PREFIX/opt/$PY_FORMULA/bin/python3.12"
-  [ -x "$PY" ] || [ "$DRY_RUN" = 1 ] || die "Python didn't install: $PY is missing."
-  ok "Installed with Homebrew: $pkgs"
+  # python.org's Python doesn't read the macOS keychain. Give it Mozilla's certificate list,
+  # as its own "Install Certificates" command does, so HTTPS alerts and app downloads work.
+  quiet sudo -H "$PY" -m pip install -q --disable-pip-version-check --root-user-action=ignore --upgrade certifi
+  root "$PY" -c 'import os, ssl, certifi
+f = ssl.get_default_verify_paths().openssl_cafile
+os.makedirs(os.path.dirname(f), exist_ok=True)
+if os.path.lexists(f): os.remove(f)
+os.symlink(os.path.relpath(certifi.where(), os.path.dirname(f)), f)'
+  ok "HTTPS certificates for Python"
   if [ -n "$NEW_HOSTNAME" ] && [ "$NEW_HOSTNAME" != "$(scutil --get LocalHostName 2>/dev/null)" ]; then
     root scutil --set ComputerName "$NEW_HOSTNAME"
     root scutil --set LocalHostName "$NEW_HOSTNAME"
@@ -234,7 +260,7 @@ step_adb() {
   if [ "$DRY_RUN" = 1 ]; then ok "adb would be installed in /opt/platform-tools"
   else ok "adb $(/opt/platform-tools/adb version | awk '/^Version/ { print $2 }') in /opt/platform-tools, linked in /usr/local/bin"; fi
   info "Only this adb is used. Two different adb versions knock every phone offline."
-  if [ "$DRY_RUN" != 1 ] && brew list --cask android-platform-tools >/dev/null 2>&1; then
+  if [ "$DRY_RUN" != 1 ] && have brew && brew list --cask android-platform-tools >/dev/null 2>&1; then
     warn "Homebrew's android-platform-tools is also installed. Remove it so only one adb runs: brew uninstall --cask android-platform-tools"
   fi
 }
@@ -277,7 +303,7 @@ step_pf_dir() {
     run cp "$(src host/pf/flows/example_settings.yaml)" "$PF_DIR/flows/example_settings.yaml"
     ok "Added an example UI test: $PF_DIR/flows/example_settings.yaml"
   fi
-  [ -x "$PF_DIR/venv/bin/python" ] || run "$PY" -m venv "$PF_DIR/venv"
+  if ! venv_ok "$PF_DIR/venv"; then run rm -rf "${PF_DIR:?}/venv"; run "$PY" -m venv "$PF_DIR/venv"; fi
   quiet "$PF_DIR/venv/bin/pip" install -U pip uiautomator2 adbutils
   ok "Python env $PF_DIR/venv with uiautomator2 and adbutils"
 }
@@ -320,14 +346,37 @@ EOF
   fi
 }
 
-java_home() { echo "$BREW_PREFIX/opt/$JAVA_FORMULA/libexec/openjdk.jdk/Contents/Home"; }
+java_home() { echo "$JAVA_DIR/Contents/Home"; }
+
+install_java() {
+  if "$(java_home)/bin/java" -version >/dev/null 2>&1; then ok "Java 17 already installed"; return 0; fi
+  local arch=aarch64 tmp meta link sum
+  [ "$ARCH" = arm64 ] || arch=x64
+  if [ "$DRY_RUN" = 1 ]; then run download the latest Eclipse Temurin 17 runtime for "$arch" to "$JAVA_DIR"; return 0; fi
+  tmp=$(mktemp -d)
+  if ! meta=$(curl -fsSL "$JAVA_API$arch" | "$PY" -c 'import json, sys
+p = json.load(sys.stdin)[0]["binary"]["package"]
+print(p["link"], p["checksum"])'); then
+    rm -rf "$tmp"; warn "Couldn't reach Adoptium for Java 17, so Maestro won't run yet. Run the installer again later."; return 1
+  fi
+  link=${meta% *} sum=${meta#* }
+  if ! curl -fsSL -o "$tmp/java.tar.gz" "$link" || ! echo "$sum  $tmp/java.tar.gz" | shasum -a 256 -c - >/dev/null 2>&1; then
+    rm -rf "$tmp"; warn "The Java 17 download failed or didn't match its checksum, so Maestro won't run yet. Run the installer again later."; return 1
+  fi
+  root rm -rf "${JAVA_DIR:?}.new"
+  root mkdir -p "$JAVA_DIR.new"
+  root tar -xzf "$tmp/java.tar.gz" -C "$JAVA_DIR.new" --strip-components 1
+  root rm -rf "${JAVA_DIR:?}"
+  root mv "$JAVA_DIR.new" "$JAVA_DIR"
+  rm -rf "$tmp"
+  "$(java_home)/bin/java" -version >/dev/null 2>&1 || { warn "Java 17 was installed but doesn't run: $(java_home)/bin/java"; return 1; }
+  ok "Java 17 (Eclipse Temurin $( { "$(java_home)/bin/java" -version 2>&1 || true; } | awk -F'"' '/version/ { print $2; exit }')) in $JAVA_DIR"
+}
 
 step_maestro() {
   step "Maestro (UI test runs on the phones)"
   if [ "$DO_MAESTRO" != 1 ]; then info "Skipped (--no-maestro)"; return; fi
-  # Let macOS's own java command find Homebrew's Java 17 (as Homebrew suggests).
-  root ln -sfn "$BREW_PREFIX/opt/$JAVA_FORMULA/libexec/openjdk.jdk" /Library/Java/JavaVirtualMachines/openjdk-17.jdk
-  ok "Java 17 from Homebrew"
+  install_java || return 0
   if [ "$( { cat /opt/maestro/VERSION 2>/dev/null || true; } )" = "$MAESTRO_VERSION" ]; then
     ok "Maestro $MAESTRO_VERSION already installed"
   else
@@ -348,7 +397,11 @@ step_maestro() {
     echo "$MAESTRO_VERSION" | write_file /opt/maestro/VERSION 644 root:wheel
     ok "Maestro $MAESTRO_VERSION in /opt/maestro"
   fi
-  root ln -sf /opt/maestro/bin/maestro /usr/local/bin/maestro
+  # A small launcher, so maestro in a terminal always uses this Java (rm first: older
+  # versions put a symlink here, and writing through it would replace Maestro's own script).
+  root rm -f /usr/local/bin/maestro
+  printf '#!/bin/sh\n# PhoneBotFarm: Maestro with its own Java 17\nexport JAVA_HOME="%s"\nexec /opt/maestro/bin/maestro "$@"\n' \
+    "$(java_home)" | write_file /usr/local/bin/maestro 755 root:wheel
   info "Put your test flows in $PF_DIR/flows, or upload them on the dashboard's Tests page."
 }
 
@@ -366,7 +419,7 @@ step_dashboard() {
   fi
   local app="$INSTALL_DIR/dashboard" venv="$INSTALL_DIR/dashboard/venv" pw="" pw2="" real
   [ -f "$app/server/requirements.txt" ] || [ "$DRY_RUN" = 1 ] || die "The dashboard files are missing from $app."
-  [ -x "$venv/bin/python" ] || root "$PY" -m venv "$venv"
+  if ! venv_ok "$venv"; then root rm -rf "${venv:?}"; root "$PY" -m venv "$venv"; fi
   quiet sudo "$venv/bin/pip" install -q -U pip
   quiet sudo "$venv/bin/pip" install -q -r "$app/server/requirements.txt"
   ok "Python packages for the dashboard in $venv"
@@ -430,7 +483,7 @@ step_dashboard() {
   <key>EnvironmentVariables</key>
   <dict>
     <key>HOME</key><string>$(xml "$PF_HOME")</string>
-    <key>PATH</key><string>/opt/platform-tools:/usr/local/bin:$BREW_PREFIX/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>PATH</key><string>/opt/platform-tools:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     <key>PF_CONF</key><string>$CONF</string>
     <key>PF_STATE_DIR</key><string>$STATE_DIR</string>
     <key>JAVA_HOME</key><string>$(java_home)</string>
@@ -464,19 +517,38 @@ PLIST
 step_tailscale() {
   step "Tailscale (remote access without opening ports)"
   if [ "$DO_TAILSCALE" != 1 ]; then info "Skipped (--no-tailscale)"; return; fi
-  if have tailscale; then ok "Already installed"
+  local ts brew=/opt/homebrew/bin/brew
+  ts=$(ts_cli)
+  if [ -n "$ts" ]; then ok "Already installed"
+  elif [ "$ARCH" = arm64 ] && [ -x "$brew" ]; then
+    # Homebrew's command-line version runs as a system service, so it works with nobody logged in.
+    if quiet env HOMEBREW_NO_AUTO_UPDATE=1 "$brew" install --quiet tailscale; then
+      [ "$DRY_RUN" = 1 ] || quiet sudo "$brew" services start tailscale || true
+      ts=/opt/homebrew/bin/tailscale
+      ok "Installed with Homebrew"
+    else
+      warn "Homebrew couldn't install Tailscale. Get it from https://tailscale.com/download/mac instead and sign in."
+      return
+    fi
   else
-    # The command-line version runs as a system service, so it works with nobody logged in.
-    quiet env HOMEBREW_NO_AUTO_UPDATE=1 brew install --quiet tailscale
-    ok "Installed"
+    # Only Homebrew in /opt/homebrew on Apple silicon has ready-made packages for it.
+    warn "Tailscale isn't installed. Get it from https://tailscale.com/download/mac (the Standalone version), sign in, and turn on 'Launch at login'."
+    return
   fi
-  if [ "$DRY_RUN" != 1 ] && ! pgrep -q tailscaled; then quiet sudo brew services start tailscale || true; fi
+  [ -n "$ts" ] || ts=tailscale
   if [ -n "$TS_AUTHKEY" ]; then
-    root tailscale up --authkey "$TS_AUTHKEY"; ok "Joined your tailnet"
-  elif [ "$DRY_RUN" != 1 ] && tailscale status >/dev/null 2>&1; then
-    ok "Connected as $( { tailscale ip -4 2>/dev/null || true; } | head -1)"
+    root "$ts" up --authkey "$TS_AUTHKEY"; ok "Joined your tailnet"
+  elif [ "$DRY_RUN" != 1 ] && "$ts" status >/dev/null 2>&1; then
+    ok "Connected as $( { "$ts" ip -4 2>/dev/null || true; } | head -1)"
   else
-    info "To connect it, run: sudo tailscale up   (then open the link it prints)"
+    info "To connect it, run: sudo $ts up   (then open the link it prints)"
+  fi
+}
+
+# Tailscale's command: Homebrew's, or the one inside the Tailscale app.
+ts_cli() {
+  if have tailscale; then command -v tailscale
+  elif [ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]; then echo /Applications/Tailscale.app/Contents/MacOS/Tailscale
   fi
 }
 
@@ -522,7 +594,7 @@ ${B}Next steps${N}
 EOF
   if [ -n "${DASH_URL:-}" ]; then
     echo "  ${B}Dashboard:${N}     $DASH_URL"
-    local ts_ip; ts_ip=$( { tailscale ip -4 2>/dev/null || true; } | head -1)
+    local ts_ip ts; ts=$(ts_cli); ts_ip=$( { [ -n "$ts" ] && "$ts" ip -4 2>/dev/null || true; } | head -1)
     [ -n "$ts_ip" ] && echo "                 http://$ts_ip:$DASH_PORT  (over Tailscale)"
     [ -n "$DASH_GENERATED" ] && echo "  ${B}Password:${N}      $DASH_GENERATED   (change it on the Settings page or with: sudo pf-dashboard-passwd)"
   fi
@@ -538,7 +610,7 @@ main() {
   fi
   trap 'on_err $LINENO' ERR
   preflight
-  step_packages
+  step_python
   step_source
   step_adb
   step_power

@@ -81,16 +81,16 @@ On a Mac (a Mac mini is ideal; a laptop works but can't restart by itself after 
 curl -fsSL https://raw.githubusercontent.com/migtam628/PhoneBotFarm/main/install-mac.sh | bash
 ```
 
-It asks for your password when it needs sudo, installs Homebrew if it's missing, and sets up the same lab as on Ubuntu, minus STF:
+It asks for your password when it needs sudo and sets up the same lab as on Ubuntu, minus STF. It doesn't need Homebrew:
 
 | Step | What it sets up |
 |---|---|
-| Homebrew | Python 3.12 and Java 17 |
+| Python | Python 3.12 from python.org in `/Library/Frameworks` (checksum-checked). Only Python itself: your `python3` command and shell profile stay as they are |
 | adb | Google's latest platform-tools in `/opt/platform-tools`, linked in `/usr/local/bin` |
 | Power | Never sleeps (the display still turns off), and starts again after a power cut |
-| `~/pf`, commands, Maestro | The same as on Ubuntu |
+| `~/pf`, commands, Maestro | The same as on Ubuntu. Maestro gets its own Java 17 (Eclipse Temurin, checksum-checked) in `/Library/Java/JavaVirtualMachines/phonebotfarm-temurin-17.jre` |
 | Dashboard | Port 8080, started at boot by a LaunchDaemon (`com.phonebotfarm.dashboard`) as your user, with nobody logged in. It also runs the 10-minute health check |
-| Tailscale | The command-line version, which runs as a system service; run `sudo tailscale up` once |
+| Tailscale | On Apple silicon with Homebrew in `/opt/homebrew`: the command-line version, which runs as a system service; run `sudo tailscale up` once. Otherwise it tells you to install the [Tailscale app](https://tailscale.com/download/mac) yourself and keeps going |
 
 Options: `--phones N  --alert-url URL  --hostname pf-host  --no-dashboard  --dashboard-port N  --dashboard-password PW  --no-maestro  --no-tailscale  --yes  --dry-run`. Its log is `/tmp/phonebotfarm-install.log`.
 
