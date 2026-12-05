@@ -6,6 +6,7 @@ import PhonesPage from "./pages/Phones";
 import ScreenPage from "./pages/Screen";
 import JobsPage from "./pages/Jobs";
 import HealthPage from "./pages/Health";
+import AppsPage from "./pages/Apps";
 import HostPage from "./pages/Host";
 import SettingsPage from "./pages/Settings";
 
@@ -31,6 +32,7 @@ function usePath() {
 const NAV: { to: string; label: string; icon: ReactNode }[] = [
   { to: "/", label: "Phones", icon: <path d="M7 2.5h6a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5H7A1.5 1.5 0 0 1 5.5 16V4A1.5 1.5 0 0 1 7 2.5Zm2 12h2" /> },
   { to: "/screen", label: "Screen", icon: <path d="M3 4.5h14v9H3zM7.5 16.5h5M10 13.5v3" /> },
+  { to: "/apps", label: "Apps", icon: <path d="M10 2.5l6.5 3.5v8L10 17.5 3.5 14V6zM3.5 6L10 9.5 16.5 6M10 9.5v8" /> },
   { to: "/jobs", label: "Jobs", icon: <path d="M6 4.5l8 5.5-8 5.5z" /> },
   { to: "/health", label: "Health", icon: <path d="M2.5 11h3l2-5 3 9 2-6 1.5 2h3.5" /> },
   { to: "/host", label: "Host", icon: <path d="M3.5 4h13v5h-13zM3.5 11h13v5h-13zM6 6.5h.01M6 13.5h.01" /> },
@@ -66,6 +68,7 @@ function Shell({ session, onSignOut }: { session: Session; onSignOut: () => void
   const section = "/" + (path.split("/")[1] ?? "");
   let page: ReactNode;
   if (section === "/screen") page = <ScreenPage serial={decodeURIComponent(path.split("/")[2] ?? "")} />;
+  else if (section === "/apps") page = <AppsPage />;
   else if (section === "/jobs") page = <JobsPage />;
   else if (section === "/health") page = <HealthPage />;
   else if (section === "/host") page = <HostPage />;

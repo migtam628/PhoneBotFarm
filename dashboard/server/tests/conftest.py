@@ -2,6 +2,7 @@
 Everything lives under a temp folder; nothing on the real host is touched."""
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
 import stat
@@ -47,7 +48,8 @@ def _setup() -> None:
     CONF.write_text(f'# test conf\nPF_USER=tester\nPF_DIR={PF_DIR}\nPF_EXPECTED=4\n'
                     'PF_TEMP_WARN=40\nPF_TEMP_UNPLUG=45\nALERT_URL=""\n')
     os.environ.update(FAKE=str(FAKE), ADB=str(adb), PF_CONF=str(CONF), PF_STATE_DIR=str(STATE),
-                      PF_WEB_DIST=str(ROOT / "no-dist"))
+                      PF_WEB_DIST=str(ROOT / "no-dist"), PF_APPS_TICK="0",
+                      NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost")
 
 
 _setup()
@@ -57,7 +59,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app import auth  # noqa: E402
 from app.main import app  # noqa: E402
-from app.services import phones  # noqa: E402
+from app.services import apps, phones  # noqa: E402
 
 PASSWORD = "correct horse battery"
 
@@ -68,6 +70,8 @@ def lab():
     (FAKE / "devices").write_text(DEVICES)
     for f in (FAKE / "unplugged").iterdir():
         f.unlink()
+    for d in (FAKE / "pkgs", FAKE / "install-fail", STATE / "apps"):
+        shutil.rmtree(d, ignore_errors=True)
     log = FAKE / "log"
     log.write_text("")
     phones.invalidate()
@@ -78,11 +82,15 @@ def lab():
 def client(lab):
     auth._failures.clear()
     auth.set_password(PASSWORD)
+    # Each TestClient runs its own event loop; the server only ever has one. A lock that
+    # waited on an earlier test's loop can't be used on this one, so start fresh.
+    phones._lock = asyncio.Lock()
     with TestClient(app) as c:
         r = c.post("/api/login", json={"password": PASSWORD})
         assert r.status_code == 200, r.text
         c.headers["X-PF-Request"] = "1"
         yield c
+        c.portal.call(apps.wait_idle)  # let background installs finish on this loop
 
 
 @pytest.fixture()

@@ -102,6 +102,7 @@ The installer sets up a web control panel on the host, so after the install you 
 |---|---|
 | **Phones** | Every phone with a live picture, battery, temperature, state and hub port, and a sentence at the top that says what needs attention. Select phones to wake them, send them Home, apply the lab settings, reboot them or start a job. Rename a phone, map the hub ports step by step, and install an APK on many phones at once |
 | **Screen** | Control one phone: click to tap, drag to swipe, type text, and press Home, Back, Recents, Power and the volume keys |
+| **Apps** | Keep your own apps on every phone. Point each app at its GitHub releases or a download link, or upload APKs. New builds install by themselves on every phone that's ready and not running a job, and the page shows which version each phone has and why an install failed |
 | **Jobs** | Run `run_all.py` or any script you upload on the phones you pick, watch the log live, stop it (along with anything it started), and see past runs. A phone runs one job at a time. A script that doesn't read `PF_SERIALS` runs on every phone, and the page says so |
 | **Health** | Battery temperature and level charts for the last 6 hours, 24 hours or 7 days, with the warn and unplug lines, plus the alert history |
 | **Host** | The mini PC's address, Tailscale, load, memory, disk and services. Restart adb or STF, or reboot the host. If the hub is on a TP-Link Kasa EP25 smart plug, see its power draw and power-cycle the hub |
@@ -111,17 +112,33 @@ The installer sets up a web control panel on the host, so after the install you 
 |---|---|---|
 | ![Screen page](docs/dashboard/screen.png) | ![Health page](docs/dashboard/health.png) | ![Phones page on a phone](docs/dashboard/mobile.png) |
 
+### Keeping your apps on the phones
+
+![Apps page](docs/dashboard/apps.png)
+
+Add each app on the **Apps** page and say where its builds come from:
+
+- **GitHub releases.** Give the repo (`owner/name`) and a pattern for the APK file in each release, such as `*-release.apk`. The pattern has to match exactly one file. The dashboard checks every 5 minutes (you can change this) and downloads a release only when it's new.
+- **Download link.** A link that always serves the newest APK, such as your build server's latest artifact. The dashboard downloads it again only when the server says it changed.
+- **Upload only.** Press **Upload APK** on the app's card for each build.
+
+The dashboard reads the package name and version from each APK, so there's nothing else to fill in. Then, about once a minute, it checks each ready phone and installs the build where the phone has an older one or doesn't have the app. Phones running a job get it when their job ends, and no job can start on a phone while an install is running on it. If a phone already has a newer version, the dashboard leaves it alone and says so.
+
+When an install fails, the phone's row explains it in plain words. The usual cause is a phone that has the same app signed with a different key, such as a debug build; **Uninstall and install** fixes that but clears the app's data on that phone. Automatic passes try a failing phone at most 3 times, 10 minutes apart; **Install now** tries every ready phone straight away. If you set an alert webhook in Settings, each automatic install sends a one-line summary, such as `Phone farm: MT Tech technician 2.4.0 (240): installed on 9, failed on 1.`
+
+For a private repo, paste a GitHub token under **GitHub access and checks**: a fine-grained token with read-only **Contents** access to your app repos. It also raises GitHub's limit from 60 checks an hour to 5,000. The token stays on the host in `/var/lib/phonebotfarm/dashboard.json` and is never shown again. Downloaded builds are in `/var/lib/phonebotfarm/apps` (the last 3 per app). Deleting an app from the page leaves it installed on the phones.
+
 **Signing in.** There's one password. The installer asks for it, takes `--dashboard-password` (or `PF_DASHBOARD_PASSWORD`), or makes a random one and prints it at the end. Run `sudo pf-dashboard-passwd` on the host to change it. Sessions last 12 hours, and after five wrong passwords in five minutes, that device has to wait a few minutes before trying again.
 
 **Keep it private.** Open it on your LAN or over Tailscale (`http://pf-host:8080` from any device on your tailnet). Never port-forward it on the router: anyone who gets in can control the phones and reboot the host.
 
 **What it can do as root.** Only two things, through `/etc/sudoers.d/phonebotfarm-dashboard`: restart the adb service and reboot the host. Everything else runs as the lab user. The Settings page can edit `/etc/phonebotfarm.conf`, so the `pf-*` commands read that file as plain `KEY=value` lines and never run it as a script.
 
-Its private data (password hash, session key, smart plug login, job logs) is in `/var/lib/phonebotfarm`, readable only by the lab user.
+Its private data (password hash, session key, smart plug login, GitHub token, job logs, app builds) is in `/var/lib/phonebotfarm`, readable only by the lab user.
 
 ### Trying it or changing it
 
-To see the dashboard without phones, run the demo. It fakes 10 phones, 24 hours of health readings, jobs and a smart plug:
+To see the dashboard without phones, run the demo. It fakes 10 phones, 24 hours of health readings, jobs, two apps and a smart plug:
 
 ```bash
 cd dashboard/server

@@ -99,6 +99,13 @@ jobs:
           grep -Eq '^PF_EXPECTED="?8"?$' /etc/phonebotfarm.conf
           # The one root action it may do: restart adb
           curl -fs -b jar -X POST -H 'X-PF-Request: 1' localhost:8080/api/host/restart-adb
+          # Apps: add one, upload a test APK, and check the host stored it and read its version.
+          python3 -c 'import sys; sys.path.insert(0, "dashboard/server/tests"); from fakeapk import make_apk; open("ci.apk", "wb").write(make_apk("com.example.ci", 7, "7.0"))'
+          curl -fs -b jar -H 'X-PF-Request: 1' -H 'Content-Type: application/json' \
+            -d '{"name":"CI app","source":"upload"}' localhost:8080/api/apps
+          curl -fs -b jar -H 'X-PF-Request: 1' -F file=@ci.apk localhost:8080/api/apps/ci-app/upload
+          curl -fs -b jar localhost:8080/api/apps | python3 -c 'import json,sys; a=json.load(sys.stdin)["apps"][0]; assert a["current"]["label"] == "7.0 (7)", a; print("app:", a["current"]["package"], a["current"]["label"])'
+          sudo test -f "/var/lib/phonebotfarm/apps/ci-app/$(curl -fs -b jar localhost:8080/api/apps | python3 -c 'import json,sys; print(json.load(sys.stdin)["apps"][0]["current"]["file"])')"
           systemctl is-active --quiet adb.service
 
       - name: Second run keeps settings and changes the password

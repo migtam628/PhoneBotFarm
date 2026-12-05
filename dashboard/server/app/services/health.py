@@ -78,14 +78,21 @@ def last_run() -> float | None:
     return p.stat().st_mtime if p.exists() else None
 
 
-def send_test_alert() -> str:
+def send_alert(text: str) -> int:
+    """POST text=... to the alert webhook, like pf-health does. Returns the HTTP status."""
     url = settings().alert_url
     if not url:
         raise ValueError("Set an alert webhook URL first.")
-    data = urllib.parse.urlencode({"text": "Phone farm: test alert from the dashboard"}).encode()
+    data = urllib.parse.urlencode({"text": text}).encode()
+    with urllib.request.urlopen(urllib.request.Request(url, data=data, method="POST"), timeout=10) as r:
+        return r.status
+
+
+def send_test_alert() -> str:
+    if not settings().alert_url:
+        raise ValueError("Set an alert webhook URL first.")
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, data=data, method="POST"), timeout=10) as r:
-            return f"Sent. The webhook answered {r.status}."
+        return f"Sent. The webhook answered {send_alert('Phone farm: test alert from the dashboard')}."
     except Exception as e:  # report any network/HTTP problem to the user
         raise ValueError(f"The webhook didn't accept it: {e}") from e
 
