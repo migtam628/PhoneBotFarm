@@ -1,32 +1,49 @@
-#!/usr/bin/env bash
-# pf-reboot-all: reboot the phones one after another (weekly task in guide 12.2).
-set -uo pipefail
-# shellcheck source=host/lib/pf-lib.sh
-. "$(dirname "$(readlink -f "$0")")/../lib/pf-lib.sh"
+#!/usr/bin/env python3
+"""pf-reboot-all: reboot the phones one after another (weekly task in guide 12.2)."""
+import argparse
+import datetime
+import os
+import sys
+import time
 
-DELAY=60 YES=0
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --delay) DELAY=$2; shift 2 ;;
-    -y|--yes) YES=1; shift ;;
-    -h|--help) echo "Usage: pf-reboot-all [--delay SECONDS] [--yes]   Reboot every phone, one every 60 s by default."; exit 0 ;;
-    *) echo "Unknown option: $1" >&2; exit 2 ;;
-  esac
-done
-pf_need_adb
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import pflib  # noqa: E402
 
-mapfile -t serials < <(pf_ready)
-[ ${#serials[@]} -gt 0 ] || pf_die "No authorized phones connected."
-if [ "$YES" != 1 ]; then
-  read -r -p "Reboot ${#serials[@]} phones, one every ${DELAY}s? [y/N] " ans </dev/tty
-  case "$ans" in y|Y|yes) ;; *) echo "Cancelled."; exit 0 ;; esac
-fi
 
-i=0
-for s in "${serials[@]}"; do
-  i=$((i + 1))
-  echo "$(date +%H:%M:%S) rebooting $(pf_label "$s") ($s)"
-  "$ADB" -s "$s" reboot </dev/null || echo "  reboot command failed for $s"
-  [ "$i" -lt ${#serials[@]} ] && sleep "$DELAY"
-done
-echo "Done. Give them two minutes, then run pf-status."
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="pf-reboot-all", usage="pf-reboot-all [--delay SECONDS] [--yes]",
+                                 description="Reboot every phone, one every 60 s by default.")
+    ap.add_argument("--delay", type=float, default=60, metavar="SECONDS")
+    ap.add_argument("-y", "--yes", action="store_true", help="don't ask first")
+    args = ap.parse_args(argv)
+
+    lab = pflib.lab()
+    adb = pflib.Adb(lab)
+    adb.need()
+    names = pflib.Names(lab.phones_csv)
+
+    serials = adb.ready()
+    if not serials:
+        pflib.die("No authorized phones connected.")
+    delay = pflib.num(args.delay)
+    if not args.yes:
+        try:
+            ans = input(f"Reboot {len(serials)} phones, one every {delay}s? [y/N] ")
+        except (EOFError, KeyboardInterrupt):
+            ans = ""
+        if ans.strip() not in ("y", "Y", "yes"):
+            print("Cancelled.")
+            return 0
+
+    for i, s in enumerate(serials, 1):
+        print(f"{datetime.datetime.now():%H:%M:%S} rebooting {names.label(s)} ({s})", flush=True)
+        if adb.run("reboot", serial=s).returncode != 0:
+            print(f"  reboot command failed for {s}")
+        if i < len(serials):
+            time.sleep(args.delay)
+    print("Done. Give them two minutes, then run pf-status.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

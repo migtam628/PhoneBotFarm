@@ -1,107 +1,119 @@
-#!/usr/bin/env bash
-# pf-map: match each phone's adb serial to its hub port and write phones.csv (guide 7.3).
-# You unplug one cable at a time, in port order; the script sees which serial
-# disappeared and records it. No typing needed.
-set -euo pipefail
-# shellcheck source=host/lib/pf-lib.sh
-. "$(dirname "$(readlink -f "$0")")/../lib/pf-lib.sh"
+#!/usr/bin/env python3
+"""pf-map: match each phone's adb serial to its hub port and write phones.csv (guide 7.3).
+You unplug one cable at a time, in port order; the script sees which serial
+disappeared and records it. No typing needed."""
+import argparse
+import datetime
+import os
+import shutil
+import sys
+import time
 
-PORTS="" START=1 TIMEOUT=120
-usage() {
-  cat <<EOF
-Usage: pf-map [--ports N] [--start N] [--timeout SECONDS]
-Walks you through unplugging each hub port in turn and writes $PHONES_CSV.
-  --ports N     how many ports to map (default: number of phones connected)
-  --start N     first port number (default 1)
-  --timeout S   how long to wait for each unplug (default 120)
-EOF
-}
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --ports) PORTS=$2; shift 2 ;;
-    --start) START=$2; shift 2 ;;
-    --timeout) TIMEOUT=$2; shift 2 ;;
-    -h|--help) usage; exit 0 ;;
-    *) usage >&2; exit 2 ;;
-  esac
-done
-pf_need_adb
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import pflib  # noqa: E402
 
-serials_now() { pf_all | awk '{ print $1 }'; }
 
-mapfile -t ALL < <(serials_now)
-n=${#ALL[@]}
-[ "$n" -gt 0 ] || pf_die "No phones found. Plug them in, then check with pf-status."
-PORTS=${PORTS:-$n}
-END=$((START + PORTS - 1))
+def columns(text: str) -> str:
+    """Like `column -s, -t`: line the CSV up in columns two spaces apart."""
+    rows = [line.split(",") for line in text.splitlines() if line]
+    width = [max(len(r[i]) if i < len(r) else 0 for r in rows) for i in range(max(map(len, rows)))]
+    return "\n".join("  ".join(c.ljust(width[i]) for i, c in enumerate(r)).rstrip() for r in rows)
 
-# Model names from "adb devices -l", for the notes column.
-declare -A MODEL
-while read -r s m; do MODEL[$s]=$m; done < <(
-  "$ADB" devices -l 2>/dev/null | awk 'NR > 1 { for (i = 3; i <= NF; i++) if ($i ~ /^model:/) { sub(/^model:/, "", $i); print $1, $i } }')
 
-missing_now() {  # serials from ALL that adb can't see right now
-  local now s
-  now=" $(serials_now | tr '\n' ' ') "
-  for s in "${ALL[@]}"; do case "$now" in *" $s "*) ;; *) echo "$s" ;; esac; done
-}
+def main(argv: list[str]) -> int:
+    lab = pflib.lab()
+    ap = argparse.ArgumentParser(
+        prog="pf-map", formatter_class=argparse.RawDescriptionHelpFormatter,
+        usage="pf-map [--ports N] [--start N] [--timeout SECONDS]",
+        description=f"Walks you through unplugging each hub port in turn and writes {lab.phones_csv}.")
+    ap.add_argument("--ports", type=int, metavar="N", help="how many ports to map (default: number of phones connected)")
+    ap.add_argument("--start", type=int, default=1, metavar="N", help="first port number (default 1)")
+    ap.add_argument("--timeout", type=int, default=120, metavar="S", help="how long to wait for each unplug (default 120)")
+    args = ap.parse_args(argv)
 
-wait_all_back() {
-  local t
-  for ((t = 0; t < 90; t++)); do [ -z "$(missing_now)" ] && return 0; sleep 1; done
-  return 1
-}
+    adb = pflib.Adb(lab)
+    adb.need()
 
-echo "Found $n phones. Mapping hub ports $START to $END."
-echo "For each port: unplug that cable, wait for the OK, plug it back in. Ctrl+C stops at any time."
+    def serials_now() -> list[str]:
+        return [s for s, _ in adb.devices()]
 
-mkdir -p "$(dirname "$PHONES_CSV")"
-if [ -s "$PHONES_CSV" ]; then
-  bak="$PHONES_CSV.$(date +%Y%m%d-%H%M%S).bak"
-  cp "$PHONES_CSV" "$bak"; echo "Saved the old file as $bak"
-fi
-tmp=$(mktemp)
-trap 'rm -f "$tmp"' EXIT
-echo "label,serial,hub_port,notes" > "$tmp"
-declare -A MAPPED
+    everyone = serials_now()
+    n = len(everyone)
+    if not n:
+        pflib.die("No phones found. Plug them in, then check with pf-status.")
+    ports = args.ports or n
+    start, end = args.start, args.start + ports - 1
+    model = adb.models()  # for the notes column
 
-p=$START
-while [ "$p" -le "$END" ]; do
-  label=$(printf 'PF-%02d' "$p")
-  echo
-  echo "Port $p ($label): unplug the cable in hub port $p now."
-  gone=""
-  for ((t = 0; t < TIMEOUT; t++)); do
-    sleep 1
-    mapfile -t miss < <(missing_now)
-    if [ ${#miss[@]} -eq 1 ]; then gone=${miss[0]}; break; fi
-    if [ ${#miss[@]} -gt 1 ]; then
-      echo "  More than one phone disconnected. Plug them all back in..."
-      wait_all_back || pf_die "Phones didn't come back. Check the hub, then run pf-map again."
-      echo "  All back. Unplug only port $p."
-    fi
-  done
-  if [ -z "$gone" ]; then
-    echo "  Nothing was unplugged in ${TIMEOUT}s. Skipping port $p."
-    p=$((p + 1)); continue
-  fi
-  if [ -n "${MAPPED[$gone]:-}" ]; then
-    echo "  That phone is already mapped as ${MAPPED[$gone]}. Plug it back in and unplug port $p."
-    wait_all_back || true
-    continue
-  fi
-  echo "  OK: $label = $gone. Plug it back in."
-  MAPPED[$gone]=$label
-  echo "$label,$gone,$p,${MODEL[$gone]:-}" >> "$tmp"
-  wait_all_back || echo "  Warning: $gone hasn't reconnected yet. Check that cable."
-  p=$((p + 1))
-done
+    def missing_now() -> list[str]:
+        now = set(serials_now())
+        return [s for s in everyone if s not in now]
 
-cp "$tmp" "$PHONES_CSV"
-echo
-echo "Saved $PHONES_CSV:"
-column -s, -t < "$PHONES_CSV" 2>/dev/null || cat "$PHONES_CSV"
-left=()
-for s in "${ALL[@]}"; do [ -n "${MAPPED[$s]:-}" ] || left+=("$s"); done
-[ ${#left[@]} -eq 0 ] || echo "Not mapped: ${left[*]}"
-echo "Next: label each phone and cable to match, then run pf-configure."
+    def wait_all_back() -> bool:
+        for _ in range(90):
+            if not missing_now():
+                return True
+            time.sleep(1)
+        return False
+
+    print(f"Found {n} phones. Mapping hub ports {start} to {end}.")
+    print("For each port: unplug that cable, wait for the OK, plug it back in. Ctrl+C stops at any time.")
+
+    csv_path = lab.phones_csv
+    csv_path.parent.mkdir(parents=True, exist_ok=True)
+    if csv_path.exists() and csv_path.stat().st_size > 0:
+        bak = csv_path.with_name(f"{csv_path.name}.{datetime.datetime.now():%Y%m%d-%H%M%S}.bak")
+        shutil.copyfile(csv_path, bak)
+        print(f"Saved the old file as {bak}")
+    lines = ["label,serial,hub_port,notes"]
+    mapped: dict[str, str] = {}
+
+    p = start
+    try:
+        while p <= end:
+            label = f"PF-{p:02d}"
+            print()
+            print(f"Port {p} ({label}): unplug the cable in hub port {p} now.", flush=True)
+            gone = ""
+            for _ in range(args.timeout):
+                time.sleep(1)
+                miss = missing_now()
+                if len(miss) == 1:
+                    gone = miss[0]
+                    break
+                if len(miss) > 1:
+                    print("  More than one phone disconnected. Plug them all back in...", flush=True)
+                    if not wait_all_back():
+                        pflib.die("Phones didn't come back. Check the hub, then run pf-map again.")
+                    print(f"  All back. Unplug only port {p}.", flush=True)
+            if not gone:
+                print(f"  Nothing was unplugged in {args.timeout}s. Skipping port {p}.")
+                p += 1
+                continue
+            if gone in mapped:
+                print(f"  That phone is already mapped as {mapped[gone]}. Plug it back in and unplug port {p}.", flush=True)
+                wait_all_back()
+                continue
+            print(f"  OK: {label} = {gone}. Plug it back in.", flush=True)
+            mapped[gone] = label
+            lines.append(f"{label},{gone},{p},{model.get(gone, '')}")
+            if not wait_all_back():
+                print(f"  Warning: {gone} hasn't reconnected yet. Check that cable.")
+            p += 1
+    except KeyboardInterrupt:
+        print("\nStopped. phones.csv was not changed.")
+        return 130
+
+    csv_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print()
+    print(f"Saved {csv_path}:")
+    print(columns(csv_path.read_text(encoding="utf-8")))
+    left = [s for s in everyone if s not in mapped]
+    if left:
+        print(f"Not mapped: {' '.join(left)}")
+    print("Next: label each phone and cable to match, then run pf-configure.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

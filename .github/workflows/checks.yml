@@ -60,7 +60,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - run: shellcheck -S warning install.sh host/bin/* host/lib/*.sh mac/*.sh dashboard/server/tests/fake_adb
+      - run: shellcheck -S warning install.sh mac/*.sh dashboard/server/tests/fake_adb
 
   install:
     name: Real install on Ubuntu 24.04
