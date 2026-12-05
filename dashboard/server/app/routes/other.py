@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from .. import auth
@@ -30,13 +31,21 @@ async def start_job(body: JobStart):
 
 @router.post("/jobs/{job_id}/stop")
 async def stop_job(job_id: str):
-    jobs.stop(job_id)
+    await jobs.stop(job_id)
     return {"ok": True}
 
 
 @router.get("/jobs/{job_id}/log")
-async def job_log(job_id: str, offset: int = Query(0, ge=0)):
-    return jobs.read_log(job_id, offset)
+async def job_log(job_id: str, offset: int = Query(0, ge=0), tail: int = Query(0, ge=0, le=4_000_000)):
+    return jobs.read_log(job_id, offset, tail=tail)
+
+
+@router.get("/jobs/{job_id}/log.txt")
+async def job_log_file(job_id: str):
+    path = jobs.log_path(job_id)
+    if not path.exists():
+        raise HTTPException(404, "That job has no log.")
+    return FileResponse(path, media_type="text/plain; charset=utf-8", filename=f"{job_id}.log")
 
 
 @router.post("/scripts")

@@ -39,6 +39,7 @@ class Input(BaseModel):
     ms: int = 250
     key: str | None = None
     text: str | None = None
+    landscape: bool | None = None  # orientation of the picture the user clicked on
 
 
 class Label(BaseModel):

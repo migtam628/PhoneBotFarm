@@ -102,7 +102,7 @@ The installer sets up a web control panel on the host, so after the install you 
 |---|---|
 | **Phones** | Every phone with a live picture, battery, temperature, state and hub port, and a sentence at the top that says what needs attention. Select phones to wake them, send them Home, apply the lab settings, reboot them or start a job. Rename a phone, map the hub ports step by step, and install an APK on many phones at once |
 | **Screen** | Control one phone: click to tap, drag to swipe, type text, and press Home, Back, Recents, Power and the volume keys |
-| **Jobs** | Run `run_all.py` or any script you upload on the phones you pick, watch the log live, stop it, and see past runs. A phone runs one job at a time |
+| **Jobs** | Run `run_all.py` or any script you upload on the phones you pick, watch the log live, stop it (along with anything it started), and see past runs. A phone runs one job at a time. A script that doesn't read `PF_SERIALS` runs on every phone, and the page says so |
 | **Health** | Battery temperature and level charts for the last 6 hours, 24 hours or 7 days, with the warn and unplug lines, plus the alert history |
 | **Host** | The mini PC's address, Tailscale, load, memory, disk and services. Restart adb or STF, or reboot the host. If the hub is on a TP-Link Kasa EP25 smart plug, see its power draw and power-cycle the hub |
 | **Settings** | Phone count, temperature limits and alert webhook (written to `/etc/phonebotfarm.conf`), the smart plug, and the password |
@@ -137,7 +137,9 @@ npm run dev        # hot reload on :5173, talks to the server on :8080
 npm run build      # rebuild dist/ before you commit
 ```
 
-Server tests use a fake `adb`, so they run anywhere: `cd dashboard/server && .venv/bin/pip install pytest httpx && .venv/bin/python -m pytest tests`.
+Server tests use a fake `adb`, so they run anywhere: `cd dashboard/server && .venv/bin/pip install pytest httpx && .venv/bin/python -m pytest tests`. The web app's tests run with `npm test`.
+
+Every pull request runs the checks in `.github/workflows/checks.yml`: the server and web tests, a check that `dist/` matches the source, `shellcheck`, and a real install on a fresh Ubuntu 24.04 machine. That last check installs twice, makes sure the services are running, then signs in to the dashboard, saves a setting and resets the password. Merge only when the checks are green.
 
 ### Viewing a phone from your Mac
 
