@@ -60,10 +60,22 @@ def _later(coro) -> None:
     t.add_done_callback(_bg.discard)
 
 
+PORT_SPAN = 200
+_last_port = BASE_PORT - 1
+
+
 def _take_port() -> int:
-    port = next(p for p in range(BASE_PORT, BASE_PORT + 200) if p not in _ports)
-    _ports.add(port)
-    return port
+    """The next free driver port after the last one handed out. Going round instead of
+    taking the lowest free one means a port a phone just let go of (its adb forward or
+    socket may still be closing) isn't given straight to the next phone."""
+    global _last_port
+    for i in range(1, PORT_SPAN + 1):
+        port = BASE_PORT + (_last_port - BASE_PORT + i) % PORT_SPAN
+        if port not in _ports:
+            _ports.add(port)
+            _last_port = port
+            return port
+    raise RuntimeError(f"All {PORT_SPAN} Maestro driver ports are in use.")
 
 
 # ---- Maestro and settings ---------------------------------------------------------------
