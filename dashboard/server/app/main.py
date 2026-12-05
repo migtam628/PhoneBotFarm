@@ -15,13 +15,14 @@ from pydantic import BaseModel
 
 from . import auth
 from .config import VERSION, WEB_DIST
-from .routes import apps as app_routes, other, phones as phone_routes
-from .services import adb, apps, jobs, mapping, power
+from .routes import apps as app_routes, other, phones as phone_routes, uitests as test_routes
+from .services import adb, apps, jobs, mapping, power, uitests
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     jobs.recover()
+    uitests.recover()
     try:
         await adb.start_server()  # so later adb calls never have to start it themselves
     except adb.AdbError:
@@ -31,6 +32,7 @@ async def lifespan(_app: FastAPI):
     updates.cancel()
     for t in apps._tasks.values():
         t.cancel()
+    uitests.cancel_all()
     await mapping.cancel()
 
 
@@ -97,7 +99,7 @@ async def logout():
     return resp
 
 
-for r in (phone_routes.router, other.router, app_routes.router):
+for r in (phone_routes.router, other.router, app_routes.router, test_routes.router):
     app.include_router(r, dependencies=[Depends(auth.require_auth)])
 
 

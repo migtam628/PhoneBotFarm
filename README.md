@@ -55,6 +55,7 @@ It asks for your sudo password once, takes a few minutes, and does guide section
 | Commands | The `pf-*` commands below, plus settings in `/etc/phonebotfarm.conf` |
 | Services | adb server at boot, and a health check every 10 minutes that logs to `~/pf/health.csv` |
 | Tailscale | Installed; run `sudo tailscale up` once to log in (or pass `--tailscale-authkey`) |
+| Maestro | Java 17 and Maestro 2.13.0 (pinned and checksum-checked) for UI test runs, plus an example flow in `~/pf/flows` (skip with `--no-maestro`) |
 | Dashboard | The PhoneBotFarm control panel at `http://HOST-IP:8080`, behind a password ([details below](#the-dashboard)) |
 | STF device lab | Docker plus DeviceFarmer STF at `http://HOST-IP:7100` (optional, skip with `--no-stf`) |
 
@@ -63,7 +64,7 @@ You can run it again at any time. It skips steps that are already done, keeps yo
 ```bash
 curl -fsSL https://raw.githubusercontent.com/migtam628/PhoneBotFarm/main/install.sh | bash -s -- --help
 #   --no-stf  --no-tailscale  --phones N  --stf-ip IP  --alert-url URL
-#   --no-dashboard  --dashboard-port N  --dashboard-password PW
+#   --no-dashboard  --dashboard-port N  --dashboard-password PW  --no-maestro
 #   --hostname pf-host  --yes  --reboot  --dry-run (shows the plan, changes nothing)
 ```
 
@@ -103,6 +104,7 @@ The installer sets up a web control panel on the host, so after the install you 
 | **Phones** | Every phone with a live picture, battery, temperature, state and hub port, and a sentence at the top that says what needs attention. Select phones to wake them, send them Home, apply the lab settings, reboot them or start a job. Rename a phone, map the hub ports step by step, and install an APK on many phones at once |
 | **Screen** | Control one phone: click to tap, drag to swipe, type text, and press Home, Back, Recents, Power and the volume keys |
 | **Apps** | Keep your own apps on every phone. Point each app at its GitHub releases or a download link, or upload APKs. New builds install by themselves on every phone that's ready and not running a job, and the page shows which version each phone has and why an install failed |
+| **Tests** | Run your Maestro UI tests on the phones you pick, all at once. Each phone gets the newest build of your app first, its screen is recorded and its log saved, and the results show which flow failed on which phone, with the screenshot, video and logs |
 | **Jobs** | Run `run_all.py` or any script you upload on the phones you pick, watch the log live, stop it (along with anything it started), and see past runs. A phone runs one job at a time. A script that doesn't read `PF_SERIALS` runs on every phone, and the page says so |
 | **Health** | Battery temperature and level charts for the last 6 hours, 24 hours or 7 days, with the warn and unplug lines, plus the alert history |
 | **Host** | The mini PC's address, Tailscale, load, memory, disk and services. Restart adb or STF, or reboot the host. If the hub is on a TP-Link Kasa EP25 smart plug, see its power draw and power-cycle the hub |
@@ -128,17 +130,32 @@ When an install fails, the phone's row explains it in plain words. The usual cau
 
 For a private repo, paste a GitHub token under **GitHub access and checks**: a fine-grained token with read-only **Contents** access to your app repos. It also raises GitHub's limit from 60 checks an hour to 5,000. The token stays on the host in `/var/lib/phonebotfarm/dashboard.json` and is never shown again. Downloaded builds are in `/var/lib/phonebotfarm/apps` (the last 3 per app). Deleting an app from the page leaves it installed on the phones.
 
+### Running UI tests on every phone
+
+![Tests page](docs/dashboard/tests.png)
+
+The **Tests** page runs [Maestro](https://docs.maestro.dev) flows, the YAML files that describe taps, typing and checks in your app. Write and try a flow against one phone on your Mac with Maestro Studio or `maestro test`, then upload it here (a `.yaml`, or a `.zip` of your flows folder with its subflows), or copy it to `~/pf/flows` on the host. The installer adds an example flow that opens Android Settings; delete it once you have your own.
+
+Pick the flows (or a tag such as `smoke`) and the phones, then press **Run**. For each run, the dashboard:
+
+1. Installs the newest build from the Apps page on each phone, for every app whose package a flow names in `appId` (you can turn this off).
+2. Runs a separate Maestro on each phone, several phones at a time (4 by default, set under **Run settings**; each Maestro takes about 0.5 GB of memory), with a time limit per phone (30 minutes by default).
+3. Records each phone's screen and saves its log (logcat). Videos are kept only for phones where a flow failed, so storage stays small.
+4. Shows a grid of flows by phones, and for each phone the version it tested, every flow's result and time, Maestro's error, its failure screenshots, the video and the logs.
+
+While a phone is in a run, jobs and app installs wait for it. Values your flows read as `${NAME}` (a test account's email, say) go under **Variables for the flows**; they're used for that run only and never saved. If you set an alert webhook in Settings, a run that fails sends a summary, such as `Phone farm: UI tests: 1 of 27 flows failed on 9 phones on 2.4.0 (240): Close out a job on PF-07.` Results are kept for the last 50 runs in `/var/lib/phonebotfarm/tests`.
+
 **Signing in.** There's one password. The installer asks for it, takes `--dashboard-password` (or `PF_DASHBOARD_PASSWORD`), or makes a random one and prints it at the end. Run `sudo pf-dashboard-passwd` on the host to change it. Sessions last 12 hours, and after five wrong passwords in five minutes, that device has to wait a few minutes before trying again.
 
 **Keep it private.** Open it on your LAN or over Tailscale (`http://pf-host:8080` from any device on your tailnet). Never port-forward it on the router: anyone who gets in can control the phones and reboot the host.
 
 **What it can do as root.** Only two things, through `/etc/sudoers.d/phonebotfarm-dashboard`: restart the adb service and reboot the host. Everything else runs as the lab user. The Settings page can edit `/etc/phonebotfarm.conf`, so the `pf-*` commands read that file as plain `KEY=value` lines and never run it as a script.
 
-Its private data (password hash, session key, smart plug login, GitHub token, job logs, app builds) is in `/var/lib/phonebotfarm`, readable only by the lab user.
+Its private data (password hash, session key, smart plug login, GitHub token, job logs, app builds, test results) is in `/var/lib/phonebotfarm`, readable only by the lab user.
 
 ### Trying it or changing it
 
-To see the dashboard without phones, run the demo. It fakes 10 phones, 24 hours of health readings, jobs, two apps and a smart plug:
+To see the dashboard without phones, run the demo. It fakes 10 phones, 24 hours of health readings, jobs, two apps, UI test flows with two past runs (and a fake Maestro, so **Run** works), and a smart plug:
 
 ```bash
 cd dashboard/server
@@ -154,9 +171,9 @@ npm run dev        # hot reload on :5173, talks to the server on :8080
 npm run build      # rebuild dist/ before you commit
 ```
 
-Server tests use a fake `adb`, so they run anywhere: `cd dashboard/server && .venv/bin/pip install pytest httpx && .venv/bin/python -m pytest tests`. The web app's tests run with `npm test`.
+Server tests use a fake `adb` and a fake Maestro, so they run anywhere: `cd dashboard/server && .venv/bin/pip install pytest httpx && .venv/bin/python -m pytest tests`. The web app's tests run with `npm test`.
 
-Every pull request runs the checks in `.github/workflows/checks.yml`: the server and web tests, a check that `dist/` matches the source, `shellcheck`, and a real install on a fresh Ubuntu 24.04 machine. That last check installs twice, makes sure the services are running, then signs in to the dashboard, saves a setting and resets the password. Merge only when the checks are green.
+Every pull request runs the checks in `.github/workflows/checks.yml`: the server and web tests, a check that `dist/` matches the source, `shellcheck`, and a real install on a fresh Ubuntu 24.04 machine. That last check installs twice, makes sure the services are running and Maestro works, then signs in to the dashboard, saves a setting, uploads an app build and resets the password. Merge only when the checks are green.
 
 ### Viewing a phone from your Mac
 
@@ -170,9 +187,10 @@ host/
   bin/             pf-status, pf-map, pf-configure, pf-health, pf-run, pf-reboot-all, pf-dashboard-passwd
   lib/pf-lib.sh    shared helpers for the pf-* commands
   pf/run_all.py    example job (guide 10.1)
+  pf/flows/        example Maestro UI test
   stf/             STF docker-compose template
 dashboard/
-  server/          FastAPI app (app/), tests with a fake adb (tests/)
+  server/          FastAPI app (app/), tests with a fake adb and Maestro (tests/)
   web/             React app (src/) and the built copy the host serves (dist/)
   dev/demo.py      the dashboard with a simulated 10-phone lab
 mac/pf-view.sh     view a phone from your Mac over SSH

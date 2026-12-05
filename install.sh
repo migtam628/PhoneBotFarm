@@ -21,14 +21,18 @@ REPO_URL="https://github.com/migtam628/PhoneBotFarm.git"
 BRANCH="${PBF_BRANCH:-main}"
 INSTALL_DIR="/opt/phonebotfarm"
 PT_URL="https://dl.google.com/android/repository/platform-tools-latest-linux.zip"
+# Maestro (UI tests). Pinned and checked: update all three together.
+MAESTRO_VERSION=2.13.0
+MAESTRO_URL="https://github.com/mobile-dev-inc/Maestro/releases/download/cli-$MAESTRO_VERSION/maestro.zip"
+MAESTRO_SHA256=ccc536679ed35e3a84b7e9e5c364f2371204c291fb331fec8c00e3e496dda5ff
 CONF="/etc/phonebotfarm.conf"
 LOG="/tmp/phonebotfarm-install.log"
 
-DO_UPGRADE=1 DO_TAILSCALE=1 DO_STF=1 DO_DASHBOARD=1 ASSUME_YES=0 DRY_RUN=0 REBOOT=ask
+DO_UPGRADE=1 DO_TAILSCALE=1 DO_STF=1 DO_DASHBOARD=1 DO_MAESTRO=1 ASSUME_YES=0 DRY_RUN=0 REBOOT=ask
 DASH_PORT=8080 DASH_PASSWORD=${PF_DASHBOARD_PASSWORD:-} DASH_GENERATED="" STATE_DIR=/var/lib/phonebotfarm
 PF_USER="" STF_IP="" NEW_HOSTNAME="" ALERT_URL_ARG="" EXPECTED=10
 TS_AUTHKEY=${TS_AUTHKEY:-}
-STEP=0 TOTAL=10 NEED_REBOOT=0 NEED_RELOGIN=0
+STEP=0 TOTAL=11 NEED_REBOOT=0 NEED_RELOGIN=0
 WARNINGS=()
 
 usage() {
@@ -45,6 +49,7 @@ Usage: install.sh [options]
   --hostname NAME      rename this host (the guide uses pf-host)
   --no-stf             skip Docker and the STF device lab
   --no-dashboard       skip the PhoneBotFarm dashboard
+  --no-maestro         skip Java and Maestro (UI test runs)
   --dashboard-port N   port for the dashboard (default 8080)
   --dashboard-password PW  set the dashboard password without asking (or set PF_DASHBOARD_PASSWORD)
   --no-tailscale       skip Tailscale
@@ -124,6 +129,7 @@ parse_args() {
       --hostname) NEW_HOSTNAME=$2; shift 2 ;;
       --no-stf) DO_STF=0; shift ;;
       --no-dashboard) DO_DASHBOARD=0; shift ;;
+      --no-maestro) DO_MAESTRO=0; shift ;;
       --dashboard-port) DASH_PORT=$2; shift 2 ;;
       --dashboard-password) DASH_PASSWORD=$2; shift 2 ;;
       --no-tailscale) DO_TAILSCALE=0; shift ;;
@@ -175,7 +181,7 @@ preflight() {
   info "Lab user:  $PF_USER ($PF_DIR)"
   info "Phones:    $EXPECTED"
   info "Host:      $(hostname) · ${PRETTY_NAME:-Linux} · $ARCH"
-  info "Includes:  adb, USB fixes, Python env, pf-* commands, health checks$([ "$DO_DASHBOARD" = 1 ] && echo ", dashboard on port $DASH_PORT")$([ "$DO_TAILSCALE" = 1 ] && echo ', Tailscale')$([ "$DO_STF" = 1 ] && echo ', Docker + STF')"
+  info "Includes:  adb, USB fixes, Python env, pf-* commands, health checks$([ "$DO_DASHBOARD" = 1 ] && echo ", dashboard on port $DASH_PORT")$([ "$DO_MAESTRO" = 1 ] && echo ", Maestro")$([ "$DO_TAILSCALE" = 1 ] && echo ', Tailscale')$([ "$DO_STF" = 1 ] && echo ', Docker + STF')"
   [ "$DRY_RUN" = 1 ] && info "Dry run: nothing will be changed."
   ask "Continue?" y || { echo "Cancelled."; exit 0; }
 }
@@ -301,6 +307,11 @@ step_pf_dir() {
   else
     ok "Kept your run_all.py"
     warn "Your run_all.py doesn't read PF_SERIALS, so the dashboard runs it on every phone. host/pf/run_all.py in the PhoneBotFarm repo shows how to pick phones."
+  fi
+  if [ ! -d "$PF_DIR/flows" ]; then
+    write_file "$PF_DIR/flows/example_settings.yaml" 644 "$PF_USER:" < "$(src host/pf/flows/example_settings.yaml)"
+    root chown "$PF_USER:" "$PF_DIR/flows"
+    ok "Added an example UI test: $PF_DIR/flows/example_settings.yaml"
   fi
   if [ ! -x "$PF_DIR/venv/bin/python" ]; then as_user python3 -m venv "$PF_DIR/venv"; fi
   if [ "$(id -un)" = "$PF_USER" ]; then quiet "$PF_DIR/venv/bin/pip" install -U pip uiautomator2 adbutils
@@ -475,6 +486,45 @@ UNIT
   info "Open it on your LAN or over Tailscale only. Never port-forward it."
 }
 
+java_major() {
+  # 17 for "17.0.12", 1.8 style versions give 8; 0 when there's no java.
+  local v; v=$( { java -version 2>&1 || true; } | awk -F'"' '/version/ { print $2; exit }')
+  v=${v#1.}; v=${v%%.*}; v=${v%%[!0-9]*}
+  echo "${v:-0}"
+}
+
+step_maestro() {
+  step "Maestro (UI test runs on the phones)"
+  if [ "$DO_MAESTRO" != 1 ]; then info "Skipped (--no-maestro)"; return; fi
+  if have java && [ "$(java_major)" -ge 17 ]; then
+    ok "Java $(java_major) already installed"
+  else
+    apt_get install openjdk-17-jre-headless
+    ok "Java 17 installed (Maestro needs 17 or newer)"
+  fi
+  if [ "$( { cat /opt/maestro/VERSION 2>/dev/null || true; } )" = "$MAESTRO_VERSION" ]; then
+    ok "Maestro $MAESTRO_VERSION already installed"
+  else
+    local tmp; tmp=$(mktemp -d)
+    run curl -fsSL -o "$tmp/maestro.zip" "$MAESTRO_URL"
+    if [ "$DRY_RUN" != 1 ] && ! echo "$MAESTRO_SHA256  $tmp/maestro.zip" | sha256sum -c --quiet - >/dev/null 2>&1; then
+      rm -rf "$tmp"
+      warn "The Maestro download didn't match its checksum, so it wasn't installed. Run the installer again later."
+      return
+    fi
+    root rm -rf /opt/maestro.new
+    root unzip -q -o "$tmp/maestro.zip" -d /opt/maestro.new
+    root rm -rf /opt/maestro
+    root mv /opt/maestro.new/maestro /opt/maestro
+    root rm -rf /opt/maestro.new
+    rm -rf "$tmp"
+    echo "$MAESTRO_VERSION" | write_file /opt/maestro/VERSION 644 root:root
+    ok "Maestro $MAESTRO_VERSION in /opt/maestro"
+  fi
+  root ln -sf /opt/maestro/bin/maestro /usr/local/bin/maestro
+  info "Put your test flows in $PF_DIR/flows, or upload them on the dashboard's Tests page."
+}
+
 step_tailscale() {
   step "Tailscale (remote access without opening ports)"
   if [ "$DO_TAILSCALE" != 1 ]; then info "Skipped (--no-tailscale)"; return; fi
@@ -543,6 +593,12 @@ step_check() {
     if curl -fsS -m 2 "http://127.0.0.1:$DASH_PORT/api/session" >/dev/null 2>&1; then ok "Dashboard answers on port $DASH_PORT"
     else warn "The dashboard isn't answering. See: sudo journalctl -u pf-dashboard -n 50"; fi
   fi
+  if [ "$DO_MAESTRO" = 1 ] && [ -x /usr/local/bin/maestro ]; then
+    local mv
+    mv=$( { as_user env MAESTRO_CLI_NO_ANALYTICS=1 MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED=true \
+            timeout 120 /usr/local/bin/maestro --version 2>/dev/null || true; } | tail -1)
+    [ -n "$mv" ] && ok "Maestro $mv runs" || warn "Maestro doesn't run. Check Java: java -version"
+  fi
   n=$( { /usr/local/bin/adb devices 2>/dev/null || true; } | awk 'NR > 1 && $2 == "device"' | wc -l)
   info "Phones connected and authorized right now: $n of $EXPECTED"
 }
@@ -596,6 +652,7 @@ main() {
   step_usb
   step_pf_dir
   step_commands
+  step_maestro
   step_dashboard
   step_tailscale
   step_stf

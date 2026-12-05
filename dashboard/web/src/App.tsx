@@ -7,6 +7,7 @@ import ScreenPage from "./pages/Screen";
 import JobsPage from "./pages/Jobs";
 import HealthPage from "./pages/Health";
 import AppsPage from "./pages/Apps";
+import TestsPage from "./pages/Tests";
 import HostPage from "./pages/Host";
 import SettingsPage from "./pages/Settings";
 
@@ -29,10 +30,12 @@ function usePath() {
   return path;
 }
 
-const NAV: { to: string; label: string; icon: ReactNode }[] = [
+// desktopOnly: left out of the phone-size bottom bar (8 items don't fit); the Phones page links to screens.
+const NAV: { to: string; label: string; icon: ReactNode; desktopOnly?: boolean }[] = [
   { to: "/", label: "Phones", icon: <path d="M7 2.5h6a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5H7A1.5 1.5 0 0 1 5.5 16V4A1.5 1.5 0 0 1 7 2.5Zm2 12h2" /> },
-  { to: "/screen", label: "Screen", icon: <path d="M3 4.5h14v9H3zM7.5 16.5h5M10 13.5v3" /> },
+  { to: "/screen", label: "Screen", icon: <path d="M3 4.5h14v9H3zM7.5 16.5h5M10 13.5v3" />, desktopOnly: true },
   { to: "/apps", label: "Apps", icon: <path d="M10 2.5l6.5 3.5v8L10 17.5 3.5 14V6zM3.5 6L10 9.5 16.5 6M10 9.5v8" /> },
+  { to: "/tests", label: "Tests", icon: <path d="M3.5 5.5l1.5 1.5 2.5-2.5M10 6h6.5M3.5 12l1.5 1.5 2.5-2.5M10 12.5h6.5" /> },
   { to: "/jobs", label: "Jobs", icon: <path d="M6 4.5l8 5.5-8 5.5z" /> },
   { to: "/health", label: "Health", icon: <path d="M2.5 11h3l2-5 3 9 2-6 1.5 2h3.5" /> },
   { to: "/host", label: "Host", icon: <path d="M3.5 4h13v5h-13zM3.5 11h13v5h-13zM6 6.5h.01M6 13.5h.01" /> },
@@ -69,6 +72,7 @@ function Shell({ session, onSignOut }: { session: Session; onSignOut: () => void
   let page: ReactNode;
   if (section === "/screen") page = <ScreenPage serial={decodeURIComponent(path.split("/")[2] ?? "")} />;
   else if (section === "/apps") page = <AppsPage />;
+  else if (section === "/tests") page = <TestsPage runId={decodeURIComponent(path.split("/")[2] ?? "")} />;
   else if (section === "/jobs") page = <JobsPage />;
   else if (section === "/health") page = <HealthPage />;
   else if (section === "/host") page = <HostPage />;
@@ -96,7 +100,7 @@ function Shell({ session, onSignOut }: { session: Session; onSignOut: () => void
       </aside>
       <main className="mx-auto w-full max-w-[1180px] px-4 pt-5 pb-28 sm:px-6 md:py-8">{page}</main>
       <nav className="fixed inset-x-0 bottom-0 z-30 flex border-t border-line bg-panel/95 backdrop-blur md:hidden" aria-label="Main">
-        {NAV.map((n) => (
+        {NAV.filter((n) => !n.desktopOnly).map((n) => (
           <NavLink key={n.to} {...n} active={n.to === section} compact />
         ))}
       </nav>

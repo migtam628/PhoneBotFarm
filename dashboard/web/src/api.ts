@@ -270,3 +270,73 @@ export interface AppsData {
   poll_minutes: number;
   has_token: boolean;
 }
+
+export interface TestFlow {
+  file: string;
+  name: string;
+  app_id: string;
+  tags: string[];
+  size: number;
+  modified: number;
+}
+
+export type RunStatus = "running" | "passed" | "failed" | "error" | "stopped" | "interrupted";
+export type RunPhoneStatus = "queued" | "updating" | "running" | "passed" | "failed" | "error" | "stopped" | "interrupted";
+
+export interface RunSummary {
+  flows: number;
+  passed: number;
+  failed: number;
+  /** Flow name → labels of the phones it failed on. */
+  failures: Record<string, string[]>;
+  errors: number;
+}
+
+export interface TestRunRow {
+  id: string;
+  status: RunStatus;
+  started: number;
+  ended: number | null;
+  trigger: string;
+  summary: RunSummary | null;
+  flows: string[];
+  tested: string;
+  message: string | null;
+  phones: number;
+}
+
+export interface FlowResult {
+  name: string;
+  status: "passed" | "failed" | "skipped";
+  time: number;
+  message: string;
+}
+
+export interface RunPhone {
+  label: string;
+  status: RunPhoneStatus;
+  message: string;
+  /** Package → version on the phone when the tests ran. */
+  apps: Record<string, string>;
+  started: number | null;
+  ended: number | null;
+  flows: FlowResult[];
+  files: { log?: string; report?: string; logcat?: string; shots?: string[]; videos?: string[] };
+}
+
+export interface TestRun extends Omit<TestRunRow, "phones"> {
+  tags: string;
+  env_keys: string[];
+  app_ids: string[];
+  options: { update_apps?: boolean; video?: boolean; logcat?: boolean };
+  phones: Record<string, RunPhone>;
+}
+
+export interface TestsData {
+  maestro: { installed: boolean; path: string; version: string };
+  settings: { parallel: number; timeout_minutes: number };
+  flows: TestFlow[];
+  flows_dir: string;
+  runs: TestRunRow[];
+  running: boolean;
+}

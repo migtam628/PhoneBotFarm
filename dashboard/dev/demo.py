@@ -198,9 +198,10 @@ def build_lab(root: Path) -> dict[str, str]:
     conf.write_text(f'PF_USER="labuser"\nPF_DIR="{pf}"\nPF_EXPECTED="10"\nPF_TEMP_WARN="40"\nPF_TEMP_UNPLUG="45"\n'
                     'ALERT_URL="https://ntfy.sh/mt-lab-alerts"\n')
     seed_apps(state, fake)
+    maestro = seed_tests(state, pf, fake)
     # No automatic app checks: the example repo is made up and the demo stays offline.
     return {"FAKE": str(fake), "ADB": str(adb), "PF_CONF": str(conf), "PF_STATE_DIR": str(state),
-            "PF_APPS_TICK": "0"}
+            "PF_APPS_TICK": "0", "PF_MAESTRO": str(maestro)}
 
 
 def seed_apps(state: Path, fake: Path) -> None:
@@ -251,6 +252,86 @@ def seed_apps(state: Path, fake: Path) -> None:
                                  "label": label, "sha256": sha, "size": len(data) + 18_400_000 * (2 - i),
                                  "fetched": now - 3600 * (5 + 20 * i), **extra}})
     (state / "apps" / "apps.json").write_text(json.dumps({"apps": apps, "poll_minutes": 5}, indent=1))
+
+
+FLOWS = {
+    "login.yaml": ("Login", "smoke", "- launchApp:\n    clearState: true\n- tapOn: Email\n- inputText: ${TEST_EMAIL}\n"
+                                     "- tapOn: Sign in\n- assertVisible: Today's work orders\n"),
+    "open_job.yaml": ("Open a work order", "jobs, nightly", "- launchApp\n- tapOn: WO-48213\n- assertVisible: Site contact\n"),
+    "close_out.yaml": ("Close out a job", "jobs, nightly", "- launchApp\n- tapOn: WO-48213\n- tapOn: Close out\n"
+                                                         "- tapOn: Add photo\n- tapOn: Submit\n- assertVisible: Submitted\n"),
+}
+
+
+def seed_tests(state: Path, pf: Path, fake: Path) -> Path:
+    """Three flows for the technician app, the fake Maestro (PF-07 fails "Close out a job",
+    as on a real phone with a broken build), and two earlier runs: last night's and this morning's."""
+    maestro = fake / "maestro"
+    shutil.copy(SERVER / "tests" / "fake_maestro", maestro)
+    maestro.chmod(maestro.stat().st_mode | stat.S_IEXEC)
+    (pf / "flows").mkdir()
+    for file, (name, tags, steps) in FLOWS.items():
+        (pf / "flows" / file).write_text(f"appId: com.mttech.tech\nname: {name}\ntags: [{tags}]\n---\n{steps}")
+    bad = LAB[6][0]
+    (fake / "maestro-fail").mkdir()
+    (fake / "maestro-fail" / bad).write_text("Close out a job\n")
+
+    now = time.time()
+    serials = [s for s, *_ in LAB if s not in MISSING]
+    labels = {s: f"PF-{i + 1:02d}" for i, (s, *_r) in enumerate(LAB)}
+    for mins, trigger, files, fail in [(8 * 60 + 40, "nightly", ["open_job.yaml", "close_out.yaml"], True),
+                                       (95, "manual", list(FLOWS), False)]:
+        started = now - mins * 60
+        run_id = time.strftime("%Y%m%d-%H%M%S-", time.localtime(started)) + ("a1f3" if fail else "07c2")
+        names = [FLOWS[f][0] for f in files]
+        phones = {}
+        for n, s in enumerate(serials):
+            d = state / "tests" / run_id / s
+            d.mkdir(parents=True)
+            broken = fail and s == bad
+            results = [{"name": x, "status": "failed" if broken and x == "Close out a job" else "passed",
+                        "time": round(6 + 3.1 * k + (n % 3) * 0.7, 1),
+                        "message": 'Element not found: Text matching regex: Submitted' if broken and x == "Close out a job" else ""}
+                       for k, x in enumerate(names)]
+            (d / "maestro.log").write_text("".join(f"> Flow {r['name']}\n  {'❌ ' + r['message'] if r['message'] else '✅ passed'}\n"
+                                                   for r in results))
+            (d / "logcat.txt").write_text("12-04 02:00:01.120  4211  4211 I ActivityManager: Start proc com.mttech.tech\n"
+                                          + ("12-04 02:00:09.871  4211  4290 E CloseOut: upload failed: HTTP 500 from /api/closeout\n"
+                                             if broken else ""))
+            cases = "".join(f'<testcase id="{r["name"]}" name="{r["name"]}" classname="{r["name"]}" time="{r["time"]}" '
+                            + ('status="ERROR"><failure>' + r["message"] + "</failure></testcase>" if r["message"] else 'status="SUCCESS"/>')
+                            for r in results)
+            (d / "report.xml").write_text(f'<testsuites><testsuite name="Test Suite" device="{s}">{cases}</testsuite></testsuites>')
+            files_rec = {"log": "maestro.log", "report": "report.xml", "logcat": "logcat.txt", "shots": [], "videos": []}
+            if broken:
+                (d / "debug").mkdir()
+                shot = d / "debug" / f"screenshot-❌-{int(started * 1000)}-(Close out a job).png"
+                work_orders(labels[s]).save(shot, compress_level=1)
+                files_rec["shots"] = [str(shot.relative_to(d))]
+                if shutil.which("ffmpeg"):  # a short clip so the player has something to show
+                    os.system(f'ffmpeg -loglevel error -y -loop 1 -t 4 -i "{shot}" -vf "scale=540:-2,format=yuv420p" '
+                              f'-c:v libx264 -preset veryfast "{d / "video-1.mp4"}"')
+                    if (d / "video-1.mp4").exists():
+                        files_rec["videos"] = ["video-1.mp4"]
+            took = sum(r["time"] for r in results) + 9
+            phones[s] = {"label": labels[s], "status": "failed" if broken else "passed", "message": "",
+                         "apps": {"com.mttech.tech": "2.4.0-debug (240)" if s == bad else
+                                  ("2.3.1 (231)" if s == LAB[3][0] and not fail else "2.4.0 (240)")},
+                         "started": started + 20, "ended": started + 20 + took, "flows": results, "files": files_rec}
+        total = len(names) * len(phones)
+        failed = 1 if fail else 0
+        run = {"id": run_id, "status": "failed" if fail else "passed", "started": started, "ended": started + 140,
+               "trigger": trigger, "flows": files, "tags": "nightly" if fail else "", "env_keys": [] if fail else ["TEST_EMAIL"],
+               "app_ids": ["com.mttech.tech"], "options": {"update_apps": True, "video": True, "logcat": True},
+               "summary": {"flows": total, "passed": total - failed, "failed": failed,
+                           "failures": {"Close out a job": [labels[bad]]} if fail else {}, "errors": 0},
+               "tested": "2.4.0 (240), 2.4.0-debug (240)" if fail else "2.3.1 (231), 2.4.0 (240)",
+               "phones": phones}
+        run["message"] = (f"UI tests (nightly): 1 of {total} flows failed on {len(phones)} phones on {run['tested']}: "
+                          f"Close out a job on {labels[bad]}." if fail else
+                          f"UI tests passed: {total} flows on {len(phones)} phones on {run['tested']}.")
+        (state / "tests" / run_id / "run.json").write_text(json.dumps(run, indent=1))
+    return maestro
 
 
 def simulate_host() -> None:

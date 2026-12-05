@@ -36,6 +36,9 @@ def _setup() -> None:
     adb = FAKE / "adb"
     shutil.copy(HERE / "fake_adb", adb)
     adb.chmod(adb.stat().st_mode | stat.S_IEXEC)
+    maestro = FAKE / "maestro"
+    shutil.copy(HERE / "fake_maestro", maestro)
+    maestro.chmod(maestro.stat().st_mode | stat.S_IEXEC)
     PF_DIR.mkdir()
     (PF_DIR / "phones.csv").write_text(
         "label,serial,hub_port,notes\n"
@@ -48,7 +51,7 @@ def _setup() -> None:
     CONF.write_text(f'# test conf\nPF_USER=tester\nPF_DIR={PF_DIR}\nPF_EXPECTED=4\n'
                     'PF_TEMP_WARN=40\nPF_TEMP_UNPLUG=45\nALERT_URL=""\n')
     os.environ.update(FAKE=str(FAKE), ADB=str(adb), PF_CONF=str(CONF), PF_STATE_DIR=str(STATE),
-                      PF_WEB_DIST=str(ROOT / "no-dist"), PF_APPS_TICK="0",
+                      PF_WEB_DIST=str(ROOT / "no-dist"), PF_APPS_TICK="0", PF_MAESTRO=str(maestro),
                       NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost")
 
 
@@ -59,7 +62,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app import auth  # noqa: E402
 from app.main import app  # noqa: E402
-from app.services import apps, phones  # noqa: E402
+from app.services import apps, jobs, phones, uitests  # noqa: E402
 
 PASSWORD = "correct horse battery"
 
@@ -70,8 +73,12 @@ def lab():
     (FAKE / "devices").write_text(DEVICES)
     for f in (FAKE / "unplugged").iterdir():
         f.unlink()
-    for d in (FAKE / "pkgs", FAKE / "install-fail", STATE / "apps"):
+    for d in (FAKE / "pkgs", FAKE / "install-fail", STATE / "apps", FAKE / "rec", FAKE / "maestro-fail",
+              FAKE / "maestro-crash", STATE / "tests", PF_DIR / "flows"):
         shutil.rmtree(d, ignore_errors=True)
+    for f in (FAKE / "maestro-hang", FAKE / "maestro-calls.jsonl"):
+        f.unlink(missing_ok=True)
+    jobs._held.clear()
     log = FAKE / "log"
     log.write_text("")
     phones.invalidate()
@@ -90,7 +97,8 @@ def client(lab):
         assert r.status_code == 200, r.text
         c.headers["X-PF-Request"] = "1"
         yield c
-        c.portal.call(apps.wait_idle)  # let background installs finish on this loop
+        c.portal.call(apps.wait_idle)  # let background installs and test runs finish on this loop
+        c.portal.call(uitests.wait_idle)
 
 
 @pytest.fixture()
