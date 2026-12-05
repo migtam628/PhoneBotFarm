@@ -475,7 +475,7 @@ async def _one(run_id, tool, serial, sem, flows, env, opts, app_ids, held: set[s
         files = {"log": "maestro.log" if (d / "maestro.log").exists() else "",
                  "report": "report.xml" if (d / "report.xml").exists() else "",
                  "logcat": "logcat.txt" if (d / "logcat.txt").exists() else "",
-                 "shots": sorted(str(p.relative_to(d)) for p in d.rglob("*.png"))[:40],
+                 "shots": sorted(p.relative_to(d).as_posix() for p in d.rglob("*.png"))[:40],
                  "videos": videos}
         _edit_phone(run_id, serial, status=status, message=message, flows=results, files=files, ended=time.time())
         _let_go(serial, held)  # free it for jobs and installs while the other phones finish

@@ -150,7 +150,7 @@ preflight() {
   if [ "$DRY_RUN" != 1 ]; then
     info "Asking for your password once for sudo..."
     sudo -v || die "sudo failed."
-    ( while kill -0 $$ 2>/dev/null; do sudo -n true 2>/dev/null; sleep 50; done ) &
+    ( while kill -0 $$ 2>/dev/null; do sudo -n true 2>/dev/null; sleep 50; done ) >/dev/null 2>&1 &
   fi
   info "Lab user:  $PF_USER ($PF_DIR)"
   info "Phones:    $EXPECTED"
