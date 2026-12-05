@@ -323,5 +323,8 @@ jobs:
           Get-Content "$env:TEMP\phonebotfarm-install.log.detail" -Tail 80 -ErrorAction SilentlyContinue
           Get-ScheduledTaskInfo -TaskName "PhoneBotFarm Dashboard" -ErrorAction SilentlyContinue | Format-List
           Get-ChildItem "$env:ProgramData\PhoneBotFarm\state" -ErrorAction SilentlyContinue | Format-Table Name, Length
+          # Anything left running that could hold the program folder open
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(adb|python|py|java|cmd|maestro)' } |
+            Format-Table ProcessId, ParentProcessId, Name, CommandLine -AutoSize -Wrap | Out-String -Width 300
           curl.exe -sv http://127.0.0.1:8080/ 2>&1 | Select-Object -First 30
           curl.exe -sv -H "Content-Type: application/json" --data-binary "@login.json" http://127.0.0.1:8080/api/login 2>&1 | Select-Object -Last 15

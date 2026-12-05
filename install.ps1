@@ -307,6 +307,7 @@ function Install-SourceStep {
     # Stop the dashboard, so its files can be replaced. It starts again in the dashboard step.
     try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction Stop } catch { }
     Stop-From (Join-Path $AppDir "dashboard") $DashboardPort
+    Stop-From $PtDir  # the adb server outlives the dashboard that started it
     New-Item -ItemType Directory -Force -Path $AppDir, (Join-Path $AppDir "dashboard\web") | Out-Null
     foreach ($d in @("host", "windows", "dashboard\server", "dashboard\web\dist")) {
         $dest = Join-Path $AppDir $d
@@ -540,9 +541,11 @@ function Install-DashboardStep {
     Save-Text (Join-Path $dash "run-dashboard.cmd") ((@(
         "@echo off",
         "rem Started at boot by the '$TaskName' scheduled task.",
-        "cd /d `"$dash\server`"",
+        "rem It works from the state folder, not the program folder: everything it starts (the adb",
+        "rem server keeps running) inherits that, and Windows won't replace a folder a program is in.",
+        "cd /d `"$StateDir`"",
         "if exist `"$logFile`" for %%F in (`"$logFile`") do if %%~zF GTR 10485760 move /y `"$logFile`" `"$logFile.old`" >nul",
-        "`"$py`" -m uvicorn app.main:app --host 0.0.0.0 --port $DashboardPort --no-server-header --log-level warning >> `"$logFile`" 2>&1"
+        "`"$py`" -P -m uvicorn app.main:app --app-dir `"$dash\server`" --host 0.0.0.0 --port $DashboardPort --no-server-header --log-level warning >> `"$logFile`" 2>&1"
     ) -join "`r`n") + "`r`n")
 
     # Starts at boot as the lab user, with nobody logged in, and comes back if it stops.
