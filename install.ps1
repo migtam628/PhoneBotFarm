@@ -177,11 +177,52 @@ function Add-MachinePath([string]$Dir) {
 }
 
 # Stop programs started from a folder, so their files can be replaced.
-function Stop-From([string]$Dir) {
+function Stop-From([string]$Dir, [int]$Port = 0) {
+    # Stops programs started from $Dir (and cmd windows running a script there), whatever
+    # listens on $Port, and all their children: a venv's python.exe only launches the real
+    # Python as a child, and that child keeps the dashboard folder open while it runs.
     if ($DryRun) { return }
-    Get-Process -ErrorAction SilentlyContinue | Where-Object {
-        try { $_.Path -and $_.Path.StartsWith($Dir, [StringComparison]::OrdinalIgnoreCase) } catch { $false }
-    } | Stop-Process -Force -ErrorAction SilentlyContinue
+    $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+    $byId = @{}
+    foreach ($p in $all) { $byId[[int]$p.ProcessId] = $p }
+    $kill = @{}
+    foreach ($p in $all) {
+        $exe = [string]$p.ExecutablePath
+        $line = [string]$p.CommandLine
+        if ($exe.StartsWith($Dir, [StringComparison]::OrdinalIgnoreCase) -or
+            ($p.Name -eq "cmd.exe" -and $line.IndexOf($Dir, [StringComparison]::OrdinalIgnoreCase) -ge 0)) {
+            $kill[[int]$p.ProcessId] = $true
+        }
+    }
+    if ($Port -gt 0) {
+        Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
+            ForEach-Object { $kill[[int]$_.OwningProcess] = $true }
+    }
+    do {
+        $more = $false
+        foreach ($p in $all) {
+            $id = [int]$p.ProcessId
+            $parent = $byId[[int]$p.ParentProcessId]
+            # Started after its parent, so a reused process ID can't pull in a stranger.
+            if (-not $kill.ContainsKey($id) -and $parent -and $kill.ContainsKey([int]$parent.ProcessId) -and
+                $p.CreationDate -ge $parent.CreationDate) {
+                $kill[$id] = $true
+                $more = $true
+            }
+        }
+    } while ($more)
+    # Never this installer or the window that runs it.
+    $id = $PID
+    for ($hop = 0; $hop -lt 64 -and $id -and $byId.ContainsKey($id); $hop++) {
+        $kill.Remove($id)
+        $next = [int]$byId[$id].ParentProcessId
+        if ($next -eq $id) { break }
+        $id = $next
+    }
+    $ids = @($kill.Keys | Where-Object { $_ -gt 4 })
+    if ($ids.Count -eq 0) { return }
+    foreach ($i in $ids) { Stop-Process -Id $i -Force -ErrorAction SilentlyContinue }
+    try { Wait-Process -Id $ids -Timeout 15 -ErrorAction SilentlyContinue } catch { }
 }
 
 function Get-LanIp {
@@ -265,11 +306,15 @@ function Install-SourceStep {
     if ($DryRun) { Show-Dry "copy the tools to $AppDir"; $script:Src = $here; return }
     # Stop the dashboard, so its files can be replaced. It starts again in the dashboard step.
     try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction Stop } catch { }
-    Stop-From (Join-Path $AppDir "dashboard\venv")
+    Stop-From (Join-Path $AppDir "dashboard") $DashboardPort
     New-Item -ItemType Directory -Force -Path $AppDir, (Join-Path $AppDir "dashboard\web") | Out-Null
     foreach ($d in @("host", "windows", "dashboard\server", "dashboard\web\dist")) {
         $dest = Join-Path $AppDir $d
-        if (Test-Path $dest) { Remove-Item -Recurse -Force -Path $dest }
+        for ($try = 1; (Test-Path $dest); $try++) {
+            # Antivirus can hold a file for a moment after the program using it stops.
+            try { Remove-Item -Recurse -Force -Path $dest -ErrorAction Stop }
+            catch { if ($try -ge 5) { throw }; Start-Sleep -Seconds 2 }
+        }
         Copy-Item -Recurse -Path (Join-Path $here $d) -Destination $dest
     }
     Copy-Item -Force -Path (Join-Path $here "install.ps1") -Destination $AppDir
@@ -504,7 +549,7 @@ function Install-DashboardStep {
     if ($DryRun) { Show-Dry "register the scheduled task '$TaskName'" }
     else {
         Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-        Stop-From $venv
+        Stop-From $dash $DashboardPort
         $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument "/c `"`"$dash\run-dashboard.cmd`"`""
         $trigger = New-ScheduledTaskTrigger -AtStartup
         $principal = New-ScheduledTaskPrincipal -UserId $script:PfAccount -LogonType S4U -RunLevel Limited
