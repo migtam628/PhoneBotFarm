@@ -171,8 +171,30 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - name: Start without python.org's Python 3.12, so the installer must bring it
+        run: |
+          { ls -l /usr/local/bin 2>/dev/null | grep -c 'Versions/3.12' || true; } > links-before.txt
+          { cat ~/.zprofile ~/.bash_profile ~/.profile 2>/dev/null || true; } | shasum > profile-before.txt
+          sudo rm -rf /Library/Frameworks/Python.framework/Versions/3.12 "/Applications/Python 3.12"
+          for p in $(pkgutil --pkgs | grep '^org\.python\.Python\..*3\.12$' || true); do sudo pkgutil --forget "$p" >/dev/null; done
+          test ! -e /Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12
+
       - name: Install (first run)
         run: ./install-mac.sh -y --no-tailscale --phones 10 --dashboard-password "$PW"
+
+      - name: Python and Java came from python.org and Adoptium, with nothing extra
+        run: |
+          PY=/Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12
+          grep -q "Python 3.12.10 installed in /Library/Frameworks" /tmp/phonebotfarm-install.log
+          "$PY" -c 'import sys; assert sys.version_info[:3] == (3, 12, 10), sys.version'
+          test ! -e "/Applications/Python 3.12"
+          test "$( { ls -l /usr/local/bin | grep -c 'Versions/3.12' || true; } )" -le "$(cat links-before.txt)"
+          test "$( { cat ~/.zprofile ~/.bash_profile ~/.profile 2>/dev/null || true; } | shasum)" = "$(cat profile-before.txt)"
+          "$PY" -c 'import urllib.request; urllib.request.urlopen("https://pypi.org/simple/certifi/", timeout=30).close(); print("https ok")'
+          /opt/phonebotfarm/dashboard/venv/bin/python -c 'import urllib.request; urllib.request.urlopen("https://github.com", timeout=30).close(); print("dashboard https ok")'
+          grep -qx "home = /Library/Frameworks/Python.framework/Versions/3.12/bin" ~/pf/venv/pyvenv.cfg
+          grep -q phonebotfarm-temurin-17.jre /usr/local/bin/maestro
+          /Library/Java/JavaVirtualMachines/phonebotfarm-temurin-17.jre/Contents/Home/bin/java -version
 
       - name: The dashboard runs as a boot service under this user
         run: |
