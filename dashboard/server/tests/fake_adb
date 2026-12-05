@@ -78,6 +78,10 @@ case "$1" in
           sleep 0.1
         done
         rm -f "$F/rec/$s/stop"; exit 0 ;;
+      "shell pkill -f 'com[.]github[.]uiautomator'")
+        echo "$s $*" >> "$F/log"; exit 1 ;;  # like the real pkill when nothing matched
+      "shell am force-stop com.github.uiautomator")
+        echo "$s $*" >> "$F/log" ;;
       "shell pkill -INT screenrecord")
         mkdir -p "$F/rec/$s"; touch "$F/rec/$s/stop" ;;
       shell\ rm\ -f\ *)

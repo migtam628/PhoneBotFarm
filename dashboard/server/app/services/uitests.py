@@ -429,6 +429,7 @@ async def _one(run_id, tool, serial, sem, flows, env, opts, app_ids, held: set[s
         try:
             _edit_phone(run_id, serial, status="running", started=time.time(),
                         apps=await _versions(serial, app_ids))
+            await _free_ui_automation(serial)
             if opts["logcat"]:
                 logcat = await _start_logcat(serial, d)
             if opts["video"]:
@@ -531,6 +532,19 @@ def _log_tail(path: Path, lines: int = 6) -> str:
         return ""
     keep = [x.strip() for x in text.splitlines() if x.strip()][-lines:]
     return "\n".join(keep)[:1500]
+
+
+async def _free_ui_automation(serial: str) -> None:
+    """Android lets one UI-automation client drive a phone at a time, and Maestro's driver is one.
+    Stop a uiautomator2 server that a job (run_all.py uses it) may have left on the phone. The
+    phone is reserved for this run, so nothing else of ours is using it. The pattern is bracketed
+    so pkill doesn't match the device shell that runs it."""
+    for args in (("shell", "pkill", "-f", "'com[.]github[.]uiautomator'"),  # uiautomator2 3.x server
+                 ("shell", "am", "force-stop", "com.github.uiautomator")):  # 2.x app
+        try:
+            await adb.run(*args, serial=serial, timeout=15)
+        except adb.AdbError:
+            pass
 
 
 async def _start_logcat(serial: str, d: Path):
