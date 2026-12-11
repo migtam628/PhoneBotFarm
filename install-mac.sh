@@ -411,8 +411,13 @@ step_maestro() {
 }
 
 dash_auth() {
-  env PF_CONF="$CONF" PF_STATE_DIR="$STATE_DIR" PYTHONPATH="$INSTALL_DIR/dashboard/server" \
-    "$INSTALL_DIR/dashboard/venv/bin/python" -m app.auth "$@"
+  # From the dashboard's own folder: python -m looks in the current folder before PYTHONPATH, and the
+  # installer may be started from a folder that has an app.py of its own.
+  (
+    cd "$INSTALL_DIR/dashboard/server" || exit 1
+    env PF_CONF="$CONF" PF_STATE_DIR="$STATE_DIR" PYTHONPATH="$INSTALL_DIR/dashboard/server" \
+      "$INSTALL_DIR/dashboard/venv/bin/python" -m app.auth "$@"
+  )
 }
 
 step_dashboard() {
