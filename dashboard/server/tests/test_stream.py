@@ -4,13 +4,18 @@ Everything runs against the fake phone (tests/fake_scrcpy.py) through the fake a
 phones here, so these tests prove the plumbing, not the latency. Async tests use asyncio.run, like
 test_platform.py: there is no pytest-asyncio in this project."""
 import asyncio
+import json
 import struct
 import time
 
 import psutil
 import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
+from app import auth
 from app.config import settings
+from app.main import app
 from app.services import scrcpy_proto as proto
 from app.services import stream
 
@@ -830,3 +835,177 @@ def test_switching_sync_on_respects_the_start_cap(stream_lab, monkeypatch):
         await start_sync(leader, [P2, P3, P4])
         assert state["peak"] == 2
     run(body)
+
+
+# ---------- the WebSocket and its wiring ----------
+
+SAME_ORIGIN = {"origin": "http://testserver"}
+
+
+def ws_url(ident, profile="focus"):
+    return f"/api/stream/{ident}?profile={profile}"
+
+
+def recv(ws):
+    """The next thing the server sent: bytes for a frame, a dict for an event. A close raises."""
+    m = ws.receive()
+    if m["type"] == "websocket.close":
+        raise WebSocketDisconnect(m.get("code", 1000), m.get("reason"))
+    return m["bytes"] if m.get("bytes") is not None else json.loads(m["text"])
+
+
+def recv_until(ws, done, seconds=15):
+    """Read until `done(item)`. Frames keep arriving, so the deadline is checked on every item."""
+    seen, end = [], time.monotonic() + seconds
+    while time.monotonic() < end:
+        item = recv(ws)
+        seen.append(item)
+        if done(item):
+            return seen
+    raise AssertionError(f"nothing matched in {seconds}s; last {str(seen[-1:])[:100]}")
+
+
+def poll(fn, seconds=8.0):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        value = fn()
+        if value:
+            return value
+        time.sleep(0.05)
+    return fn()
+
+
+def test_ws_requires_login(anon, stream_lab):
+    with anon.websocket_connect(ws_url(stream_lab[0]), headers=SAME_ORIGIN) as ws:
+        with pytest.raises(WebSocketDisconnect) as e:
+            recv(ws)
+    assert e.value.code == 4401
+
+
+def test_ws_wrong_origin_rejected(client, stream_lab):
+    with client.websocket_connect(ws_url(stream_lab[0]), headers={"origin": "http://evil.example"}) as ws:
+        with pytest.raises(WebSocketDisconnect) as e:
+            recv(ws)
+    assert e.value.code == 4403
+
+
+def test_ws_missing_origin_rejected(client, stream_lab):
+    with client.websocket_connect(ws_url(stream_lab[0])) as ws:
+        with pytest.raises(WebSocketDisconnect) as e:
+            recv(ws)
+    assert e.value.code == 4403
+    assert not servers()                                                      # nothing was started for it
+
+
+def test_ws_forwarded_host_is_what_the_origin_must_match(client, stream_lab):
+    """Behind `tailscale serve` the Host header is the local one; the browser's Origin is the public name."""
+    headers = {"origin": "https://farm.tail1234.ts.net", "x-forwarded-host": "farm.tail1234.ts.net"}
+    with client.websocket_connect(ws_url(stream_lab[0], "wall"), headers=headers) as ws:
+        assert recv(ws)["t"] == "hello"
+
+
+def test_ws_unknown_phone_4404(client, stream_lab):
+    for ident in ("NOSUCHPHONE", "a b", "x;reboot"):
+        with client.websocket_connect(ws_url(ident), headers=SAME_ORIGIN) as ws:
+            with pytest.raises(WebSocketDisconnect) as e:
+                recv(ws)
+        assert e.value.code == 4404, ident
+
+
+def test_ws_streams_binary_and_json(client, stream_lab, scrcpy):
+    P1 = stream_lab[0]
+    with client.websocket_connect(ws_url(P1), headers=SAME_ORIGIN) as ws:
+        hello = recv(ws)
+        assert hello["t"] == "hello" and hello["profile"] == "focus" and hello["name"] == f"fake-{P1}"
+        assert recv(ws) == bytes([3]) + struct.pack(">II", 144, 256)
+        seen = recv_until(ws, lambda i: kind(i) == 1)
+        assert kind(seen[0]) == 0                                              # codec config comes before the key frame
+        ws.send_text(json.dumps({"t": "ping", "n": 7}))
+        assert {"t": "pong", "n": 7} in recv_until(ws, lambda i: i == {"t": "pong", "n": 7})
+        ws.send_text(json.dumps({"t": "touch", "a": "down", "id": 0, "x": 0.25, "y": 0.75}))
+        assert poll(lambda: scrcpy.control(P1))
+        assert scrcpy.control(P1)[0]["type"] == "touch" and (scrcpy.control(P1)[0]["x"], scrcpy.control(P1)[0]["y"]) == (36, 192)
+
+
+def test_ws_ignores_garbage_from_the_browser(client, stream_lab):
+    with client.websocket_connect(ws_url(stream_lab[0]), headers=SAME_ORIGIN) as ws:
+        recv(ws)
+        for junk in ("not json", "[1, 2]", "null", '{"t": 5}', '{"t": "touch"}', "x" * 600_000):
+            ws.send_text(junk)
+        ws.send_bytes(b"\x00\x01")
+        ws.send_text(json.dumps({"t": "ping", "n": 1}))
+        assert {"t": "pong", "n": 1} in recv_until(ws, lambda i: i == {"t": "pong", "n": 1})
+
+
+def test_ws_sync_event_roundtrip(client, stream_lab, scrcpy):
+    P1, P2, _, _ = stream_lab
+    with client.websocket_connect(ws_url(P1), headers=SAME_ORIGIN) as ws:
+        recv(ws)
+        ws.send_text(json.dumps({"t": "sync", "serials": [P2]}))
+        ev = recv_until(ws, lambda i: isinstance(i, dict) and i.get("t") == "sync", seconds=20)[-1]
+        assert ev == {"t": "sync", "active": [P2], "skipped": []}
+        ws.send_text(json.dumps({"t": "touch", "a": "down", "id": 0, "x": 0.5, "y": 0.5}))
+        assert poll(lambda: scrcpy.control(P1) and scrcpy.control(P2))
+        assert scrcpy.control(P1)[0] == scrcpy.control(P2)[0]
+
+
+def test_ws_closes_session_on_disconnect(client, stream_lab, monkeypatch):
+    monkeypatch.setattr(stream, "IDLE_STOP_SECONDS", 0.2)
+    with client.websocket_connect(ws_url(stream_lab[0], "wall"), headers=SAME_ORIGIN) as ws:
+        recv(ws)
+        assert [s["viewers"] for s in stream.sessions()] == [1]
+    assert poll(lambda: stream.sessions() == [])
+    assert poll(lambda: not servers())
+
+
+def test_ws_a_busy_phone_is_a_closed_event_not_a_crash(client, stream_lab, lab):
+    P1 = stream_lab[0]
+    devices_file(lab, [(P1, "unauthorized", 310)])
+    with client.websocket_connect(ws_url(P1), headers=SAME_ORIGIN) as ws:
+        ev = recv(ws)
+        assert ev["t"] == "closed" and ev["reason"] == "offline" and "unauthorized" in ev["detail"]
+        with pytest.raises(WebSocketDisconnect) as e:
+            recv(ws)
+    assert e.value.code == 1000
+
+
+def test_ws_over_the_limit_is_4429_with_the_reason_first(client, stream_lab, monkeypatch):
+    monkeypatch.setattr(stream, "MAX_SESSIONS", {"wall": 0, "focus": 2})
+    with client.websocket_connect(ws_url(stream_lab[0], "wall"), headers=SAME_ORIGIN) as ws:
+        ev = recv(ws)
+        assert ev["t"] == "closed" and ev["reason"] == "limit"
+        with pytest.raises(WebSocketDisconnect) as e:
+            recv(ws)
+    assert e.value.code == 4429
+
+
+def test_status_endpoint_needs_login_and_lists_sessions(anon, client, stream_lab):
+    assert anon.get("/api/stream/status").status_code == 401
+    r = client.get("/api/stream/status")
+    assert r.status_code == 200
+    assert r.json() == {"version": "5.0.1", "jar": True, "sessions": []}
+    with client.websocket_connect(ws_url(stream_lab[1], "wall"), headers=SAME_ORIGIN) as ws:
+        recv(ws)
+        got = client.get("/api/stream/status").json()["sessions"]
+        assert [(s["serial"], s["profile"], s["viewers"], s["state"]) for s in got] == [(stream_lab[1], "wall", 1, "running")]
+    settings().scrcpy_jar.unlink()
+    assert client.get("/api/stream/status").json()["jar"] is False
+
+
+def test_csp_allows_same_origin_websocket(client):
+    csp = client.get("/api/stream/status").headers["content-security-policy"]
+    assert "connect-src 'self'" in csp
+
+
+def test_app_shutdown_stops_phone_servers(stream_lab, lab, monkeypatch):
+    """Stopping the dashboard must not leave scrcpy servers running on the phones."""
+    monkeypatch.setattr(stream, "IDLE_STOP_SECONDS", 60)
+    auth._failures.clear()
+    auth.set_password("correct horse battery")
+    stream.phones._lock = asyncio.Lock()
+    with TestClient(app) as c:
+        assert c.post("/api/login", json={"password": "correct horse battery"}).status_code == 200
+        with c.websocket_connect(ws_url(stream_lab[0], "wall"), headers=SAME_ORIGIN) as ws:
+            recv(ws)
+        assert poll(lambda: servers())                                         # idle timer is 60 s: still running
+    assert not servers()                                                       # the app's shutdown stopped it

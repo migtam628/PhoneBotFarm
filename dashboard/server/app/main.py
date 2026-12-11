@@ -15,8 +15,9 @@ from pydantic import BaseModel
 
 from . import auth
 from .config import PLATFORM, VERSION, WEB_DIST
-from .routes import apps as app_routes, other, phones as phone_routes, schedules as schedule_routes, uitests as test_routes
-from .services import adb, apps, host, jobs, mapping, power, schedules, uitests
+from .routes import (apps as app_routes, other, phones as phone_routes, schedules as schedule_routes,
+                     stream as stream_routes, uitests as test_routes)
+from .services import adb, apps, host, jobs, mapping, power, schedules, stream, uitests
 
 
 @asynccontextmanager
@@ -41,6 +42,7 @@ async def lifespan(_app: FastAPI):
         t.cancel()
     uitests.cancel_all()
     await mapping.cancel()
+    await stream.shutdown()  # no scrcpy server may keep running on a phone after the dashboard stops
 
 
 app = FastAPI(title="PhoneBotFarm dashboard", version=VERSION, lifespan=lifespan,
@@ -110,8 +112,10 @@ async def logout():
     return resp
 
 
-for r in (phone_routes.router, other.router, app_routes.router, test_routes.router, schedule_routes.router):
+for r in (phone_routes.router, other.router, app_routes.router, test_routes.router, schedule_routes.router,
+          stream_routes.router):
     app.include_router(r, dependencies=[Depends(auth.require_auth)])
+app.include_router(stream_routes.ws_router)  # no dependency: require_auth takes a Request; the route checks the cookie itself
 
 
 @app.api_route("/api/{_rest:path}", methods=["GET", "POST", "PUT", "DELETE"])
