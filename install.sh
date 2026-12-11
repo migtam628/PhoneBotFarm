@@ -25,6 +25,11 @@ PT_URL="https://dl.google.com/android/repository/platform-tools-latest-linux.zip
 MAESTRO_VERSION=2.13.0
 MAESTRO_URL="https://github.com/mobile-dev-inc/Maestro/releases/download/cli-$MAESTRO_VERSION/maestro.zip"
 MAESTRO_SHA256=ccc536679ed35e3a84b7e9e5c364f2371204c291fb331fec8c00e3e496dda5ff
+# scrcpy server (live screens): the jar the dashboard pushes to each phone. Pinned and checked: update all
+# three installers together, and VERSION and JAR_SHA256 in dashboard/server/app/services/scrcpy_proto.py.
+SCRCPY_VERSION=5.0.1
+SCRCPY_URL="https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-server-v5.0.1"
+SCRCPY_SHA256=764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536
 CONF="/etc/phonebotfarm.conf"
 LOG="/tmp/phonebotfarm-install.log"
 
@@ -32,7 +37,7 @@ DO_UPGRADE=1 DO_TAILSCALE=1 DO_STF=1 DO_DASHBOARD=1 DO_MAESTRO=1 ASSUME_YES=0 DR
 DASH_PORT=8080 DASH_PASSWORD=${PF_DASHBOARD_PASSWORD:-} DASH_GENERATED="" STATE_DIR=/var/lib/phonebotfarm
 PF_USER="" STF_IP="" NEW_HOSTNAME="" ALERT_URL_ARG="" EXPECTED=10
 TS_AUTHKEY=${TS_AUTHKEY:-}
-STEP=0 TOTAL=11 NEED_REBOOT=0 NEED_RELOGIN=0
+STEP=0 TOTAL=12 NEED_REBOOT=0 NEED_RELOGIN=0
 WARNINGS=()
 
 usage() {
@@ -525,6 +530,26 @@ step_maestro() {
   info "Put your test flows in $PF_DIR/flows, or upload them on the dashboard's Tests page."
 }
 
+step_scrcpy() {
+  step "Live screens (the scrcpy server the dashboard sends to each phone)"
+  if [ "$DO_DASHBOARD" != 1 ]; then info "Skipped (--no-dashboard)"; return; fi
+  local jar="$STATE_DIR/scrcpy-server-$SCRCPY_VERSION.jar" tmp
+  if [ "$DRY_RUN" != 1 ] && echo "$SCRCPY_SHA256  $jar" | "${SUDO[@]}" sha256sum -c --quiet - >/dev/null 2>&1; then
+    ok "scrcpy server $SCRCPY_VERSION already in place"
+    return
+  fi
+  tmp=$(mktemp -d)
+  run curl -fsSL -o "$tmp/scrcpy-server.jar" "$SCRCPY_URL"
+  if [ "$DRY_RUN" != 1 ] && ! echo "$SCRCPY_SHA256  $tmp/scrcpy-server.jar" | sha256sum -c --quiet - >/dev/null 2>&1; then
+    rm -rf "$tmp"
+    die "The scrcpy server download didn't match its checksum, so it wasn't installed. Run the installer again; if it keeps failing, the pinned file has changed upstream."
+  fi
+  root install -m 644 -o "$PF_USER" "$tmp/scrcpy-server.jar" "$jar.new"
+  root mv -f "$jar.new" "$jar"
+  rm -rf "$tmp"
+  ok "scrcpy server $SCRCPY_VERSION in $STATE_DIR"
+}
+
 step_tailscale() {
   step "Tailscale (remote access without opening ports)"
   if [ "$DO_TAILSCALE" != 1 ]; then info "Skipped (--no-tailscale)"; return; fi
@@ -538,6 +563,28 @@ step_tailscale() {
   else
     info "To connect it, run: sudo tailscale up   (then open the link it prints)"
   fi
+  tailscale_https
+}
+
+# Browsers only decode live video on an https page. Tailscale Serve gives the dashboard one (https://<this host>.<your
+# tailnet>.ts.net, reachable by your tailnet only). If the tailnet hasn't turned HTTPS on yet the command can wait
+# for that, so it gets half a minute and a failure is a warning, not an error.
+tailscale_https() {
+  [ "$DO_DASHBOARD" = 1 ] || return 0
+  local url
+  if [ "$DRY_RUN" = 1 ]; then run tailscale serve --bg "$DASH_PORT"
+  elif tailscale status >/dev/null 2>&1; then
+    if quiet "${SUDO[@]}" timeout 30 tailscale serve --bg "$DASH_PORT"; then
+      url=$( { "${SUDO[@]}" tailscale serve status 2>/dev/null || true; } | awk '/^https:\/\// { print $1; exit }')
+      ok "https address for live video: ${url:-see: sudo tailscale serve status}"
+    else
+      warn "Tailscale couldn't set up the https address yet. Turn on HTTPS certificates (see below), then run: sudo tailscale serve --bg $DASH_PORT"
+    fi
+  else
+    info "Once Tailscale is connected, run: sudo tailscale serve --bg $DASH_PORT   (the https address live video needs)"
+  fi
+  info "One time, in your Tailscale admin console (https://login.tailscale.com/admin/dns): turn on HTTPS Certificates."
+  info "Without https the dashboard still works but shows still pictures. pf-view gives full speed from a computer next to the farm."
 }
 
 step_stf() {
@@ -654,6 +701,7 @@ main() {
   step_commands
   step_maestro
   step_dashboard
+  step_scrcpy
   step_tailscale
   step_stf
   step_check

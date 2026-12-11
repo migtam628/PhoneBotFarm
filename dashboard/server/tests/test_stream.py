@@ -5,8 +5,10 @@ phones here, so these tests prove the plumbing, not the latency. Async tests use
 test_platform.py: there is no pytest-asyncio in this project."""
 import asyncio
 import json
+import re
 import struct
 import time
+from pathlib import Path
 
 import psutil
 import pytest
@@ -247,6 +249,26 @@ def test_scrcpy_jar_lives_in_the_state_folder():
     jar = settings().scrcpy_jar
     assert jar.name == f"scrcpy-server-{proto.VERSION}.jar"
     assert jar.parent.name == "state"
+
+
+REPO = Path(__file__).resolve().parents[3]
+JAR_URL = f"https://github.com/Genymobile/scrcpy/releases/download/v{proto.VERSION}/scrcpy-server-v{proto.VERSION}"
+
+
+@pytest.mark.parametrize("name", ["install.sh", "install-mac.sh", "install.ps1"])
+def test_installers_pin_the_same_jar(name):
+    """The server refuses a jar it was not built against, so all three installers must fetch exactly
+    the one scrcpy_proto pins: same version, same hash, same URL, and the file name Settings expects."""
+    text = (REPO / name).read_text(encoding="utf-8")
+    assert proto.VERSION in text
+    assert proto.JAR_SHA256 in text
+    assert JAR_URL in text
+    assert re.search(rf"scrcpy-server-(\$\{{?\w+\}}?|{re.escape(proto.VERSION)})\.jar", text), "the installer must save the jar under the name Settings.scrcpy_jar reads"
+
+
+def test_the_windows_installer_stays_ascii():
+    """Windows PowerShell 5 reads a script without a byte order mark in the local code page."""
+    (REPO / "install.ps1").read_bytes().decode("ascii")
 
 
 # ---------- unplug and replug ----------
