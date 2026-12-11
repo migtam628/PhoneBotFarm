@@ -56,6 +56,21 @@ export function closedText(code: number, reason: string, detail: string): string
   return detail || "The live view ended.";
 }
 
+/** Decoder failures in a row, with no picture painted between them, before the player stops rebuilding in place. */
+export const MAX_DECODER_FAILS = 3;
+
+export const DECODE_FAILED_MESSAGE =
+  "This browser couldn't decode the phone's video. Use a current Chrome, Edge or Safari, or use pf-view.";
+
+export type DecoderFailureAction = "recover" | "reconnect" | "unsupported";
+
+/** What to do after the decoder fails. A browser that has never shown a picture from this stream cannot decode it,
+ * and the page should fall back to screenshots; one that has shown pictures gets a fresh connection instead. */
+export function afterDecoderFailure(failsSincePicture: number, everPainted: boolean): DecoderFailureAction {
+  if (failsSincePicture < MAX_DECODER_FAILS) return "recover";
+  return everPainted ? "reconnect" : "unsupported";
+}
+
 /** Delta frames are dropped once this many are waiting to be decoded. */
 const QUEUE_LIMIT = 3;
 const PING_EVERY_MS = 2000;
@@ -80,6 +95,8 @@ export class StreamPlayer {
   private pingN = 0;
   private rtt: number | null = null;
   private gotFrame = false;
+  private everPainted = false;
+  private decoderFails = 0;
 
   constructor(opts: PlayerOptions) {
     this.o = opts;
@@ -95,6 +112,8 @@ export class StreamPlayer {
       return;
     }
     this.retry = 0;
+    this.everPainted = false;
+    this.decoderFails = 0;
     this.connect();
     this.timers.push(
       window.setInterval(() => this.ping(), PING_EVERY_MS),
@@ -200,7 +219,11 @@ export class StreamPlayer {
       this.configure();
       return;
     }
-    const dec = this.decoder;
+    let dec = this.decoder;
+    if (!dec && f.kind === "key" && this.config && !this.stopped) {
+      this.configure(); // a failure left no decoder: rebuild it from the cached config, and let this key frame start it
+      dec = this.decoder;
+    }
     if (!dec || dec.state !== "configured" || !this.config) return;
     if (f.kind === "delta") {
       if (this.needKey) return;
@@ -220,8 +243,7 @@ export class StreamPlayer {
       );
       if (key) this.needKey = false;
     } catch {
-      this.dropDecoder();
-      this.needKey = true;
+      this.onDecoderFailure();
     }
   }
 
@@ -229,22 +251,48 @@ export class StreamPlayer {
     const config = this.config;
     if (!config) return;
     const sps = splitNalus(config).find((n) => n.length > 3 && (n[0] & 0x1f) === 7);
-    if (!sps) return;
+    if (!sps) {
+      this.onDecoderFailure();
+      return;
+    }
     this.dropDecoder();
+    let dec: VideoDecoder | null = null;
     try {
-      const dec = new VideoDecoder({
+      const made: VideoDecoder = new VideoDecoder({
         output: (frame) => this.onDecoded(frame),
         error: () => {
-          this.decoder = null;
-          this.needKey = true;
+          if (this.decoder === made) this.onDecoderFailure(); // not a decoder we already let go of
         },
       });
-      dec.configure({ codec: codecFromSps(sps), optimizeForLatency: true });
-      this.decoder = dec;
+      dec = made;
+      made.configure({ codec: codecFromSps(sps), optimizeForLatency: true });
+      this.decoder = made;
       this.needKey = true;
     } catch {
-      this.decoder = null;
+      try {
+        dec?.close();
+      } catch {
+        /* already closed */
+      }
+      this.onDecoderFailure();
     }
+  }
+
+  /** The decoder is gone, or could not be built. Count it, then rebuild at the next key frame, start the connection
+   * over, or give up so the page falls back to screenshots. */
+  private onDecoderFailure(): void {
+    this.dropDecoder();
+    this.needKey = true;
+    this.decoderFails++;
+    const action = afterDecoderFailure(this.decoderFails, this.everPainted);
+    if (action === "unsupported") {
+      this.stop();
+      this.setState("unsupported", DECODE_FAILED_MESSAGE);
+    } else if (action === "reconnect") {
+      this.decoderFails = 0;
+      this.ws?.close(); // onclose follows: back off, then a fresh session with a fresh configuration
+    }
+    // "recover": onBinary rebuilds the decoder at the next key frame
   }
 
   private dropDecoder(): void {
@@ -282,6 +330,8 @@ export class StreamPlayer {
     if (ctx) ctx.drawImage(frame, 0, 0, c.width, c.height);
     frame.close();
     this.painted++;
+    this.decoderFails = 0;
+    this.everPainted = true;
     if (!this.gotFrame) {
       this.gotFrame = true;
       this.retry = 0; // a working stream earns a fresh backoff
