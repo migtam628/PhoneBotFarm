@@ -3,6 +3,7 @@ Everything lives under a temp folder; nothing on the real host is touched."""
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import threading
 import time
@@ -54,6 +55,8 @@ def _setup() -> None:
     shutil.copy(HERE / "fake_adb.py", adb)
     maestro = FAKE / "maestro.py"
     shutil.copy(HERE / "fake_maestro.py", maestro)
+    shutil.copy(HERE / "fake_scrcpy.py", FAKE / "fake_scrcpy.py")  # fake_adb imports it when an app_process runs
+    shutil.copy(HERE / "fixtures" / "clip.h264", FAKE / "clip.h264")
     PF_DIR.mkdir()
     (PF_DIR / "phones.csv").write_text(
         "label,serial,hub_port,notes\n"
@@ -87,7 +90,7 @@ def lab():
     (FAKE / "devices").write_text(DEVICES)
     for f in (FAKE / "unplugged").iterdir():
         f.unlink()
-    for d in (FAKE / "pkgs", FAKE / "install-fail", STATE / "apps", FAKE / "rec", FAKE / "maestro-fail",
+    for d in (FAKE / "scrcpy", FAKE / "pushed", FAKE / "pkgs", FAKE / "install-fail", STATE / "apps", FAKE / "rec", FAKE / "maestro-fail",
               FAKE / "maestro-crash", STATE / "tests", PF_DIR / "flows", STATE / "jobs"):
         shutil.rmtree(d, ignore_errors=True)
     for f in (FAKE / "maestro-hang", FAKE / "maestro-calls.jsonl", STATE / "schedules.json"):
@@ -97,6 +100,55 @@ def lab():
     log.write_text("")
     phones.invalidate()
     return {"fake": FAKE, "pf": PF_DIR, "state": STATE, "conf": CONF, "log": log}
+
+
+STREAM_PHONES = ["R58X0101AAA", "R58X0102BBB", "R58X0103CCC", "R58X0104DDD"]
+
+
+@pytest.fixture()
+def stream_lab(lab):
+    """Four cool, online phones for the stream tests. The shared DEVICES list has a warm, a hot and an
+    unauthorized phone, so the stream tests bring their own. Returns the serials, P1 to P4."""
+    (FAKE / "devices").write_text("".join(f"{s} device SM_A156U 310 80\n" for s in STREAM_PHONES))
+    phones.invalidate()
+    return list(STREAM_PHONES)
+
+
+class Scrcpy:
+    """What the fake scrcpy servers recorded, and the hooks that change what they do."""
+
+    def __init__(self) -> None:
+        self.dir = FAKE / "scrcpy"
+
+    def control(self, serial: str) -> list[dict]:
+        path = self.dir / f"{serial}.control.jsonl"
+        if not path.is_file():
+            return []
+        out = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                pass  # a line the fake is still writing
+        return out
+
+    def rotate(self, serial: str) -> None:
+        self.dir.mkdir(exist_ok=True)
+        (self.dir / f"{serial}.rotate").touch()
+
+    def unrotate(self, serial: str) -> None:
+        (self.dir / f"{serial}.rotate").unlink(missing_ok=True)
+
+    def clear(self) -> None:
+        shutil.rmtree(self.dir, ignore_errors=True)
+        shutil.rmtree(FAKE / "pushed", ignore_errors=True)
+
+
+@pytest.fixture()
+def scrcpy(lab):
+    s = Scrcpy()
+    s.clear()
+    return s
 
 
 @pytest.fixture()
