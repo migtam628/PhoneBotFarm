@@ -1,8 +1,8 @@
-"""The shell installers' password helper, run for real.
+"""The password helpers, run for real: the shell installers' dash_auth() and the pf-dashboard-passwd command.
 
-The helper runs `python -m app.auth` with the dashboard on PYTHONPATH. But `python -m` puts the current
-directory ahead of PYTHONPATH, so an installer started from a folder that has its own app.py (or an app/
-folder) ran that file instead of the dashboard's, and stopped at the dashboard step with a Flask import error.
+Each runs `python -m app.auth` with the dashboard on PYTHONPATH. But `python -m` puts the current directory
+ahead of PYTHONPATH, so one started from a folder that has its own app.py (or an app/ folder) ran that file
+instead of the dashboard's, and the installer stopped at the dashboard step with a Flask import error.
 """
 import os
 import shutil
@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[3]
+DECOY_MESSAGE = "a stray app.py ran"
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="runs the shell installers")
 
@@ -25,9 +26,9 @@ def helper_text(script: str) -> str:
     return "\n".join(lines[start : end + 1])
 
 
-@pytest.mark.parametrize("script", ["install.sh", "install-mac.sh"])
-def test_the_password_helper_ignores_an_app_py_in_the_folder_the_installer_started_from(script, tmp_path):
-    # A lab layout: the dashboard's real code, and a "venv" python that is this test's own python.
+def lab_layout(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """An install folder holding the dashboard's real code and a "venv" python that is this test's own python,
+    a state folder, and the folder the person happened to be in, with someone else's app.py in it."""
     install = tmp_path / "opt"
     venv_bin = install / "dashboard" / "venv" / "bin"
     venv_bin.mkdir(parents=True)
@@ -36,13 +37,18 @@ def test_the_password_helper_ignores_an_app_py_in_the_folder_the_installer_start
     python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
     python.chmod(0o755)
 
-    # The folder the person happened to be in, with someone else's app.py in it.
     decoy = tmp_path / "samfw_tool"
     decoy.mkdir()
-    (decoy / "app.py").write_text('raise SystemExit("someone else\'s app.py ran")\n')
+    (decoy / "app.py").write_text(f'raise SystemExit("{DECOY_MESSAGE}")\n')
 
     state = tmp_path / "state"
     state.mkdir()
+    return install, state, decoy
+
+
+@pytest.mark.parametrize("script", ["install.sh", "install-mac.sh"])
+def test_the_password_helper_ignores_an_app_py_in_the_folder_the_installer_started_from(script, tmp_path):
+    install, state, decoy = lab_layout(tmp_path)
     env = {
         **os.environ,
         "INSTALL_DIR": str(install),
@@ -56,5 +62,21 @@ def test_the_password_helper_ignores_an_app_py_in_the_folder_the_installer_start
         "dash_auth has-password\n"
     )
     r = subprocess.run(["bash", "-c", program], cwd=decoy, env=env, capture_output=True, text=True, timeout=60)
-    assert "someone else's app.py ran" not in r.stderr + r.stdout
+    assert DECOY_MESSAGE not in r.stderr + r.stdout
     assert r.returncode == 0, r.stderr
+
+
+def test_pf_dashboard_passwd_ignores_an_app_py_in_the_folder_it_is_run_from(tmp_path):
+    install, state, decoy = lab_layout(tmp_path)
+    env = {
+        **os.environ,
+        "PF_INSTALL_DIR": str(install),
+        "PF_STATE_DIR": str(state),
+        "PF_CONF": str(tmp_path / "phonebotfarm.conf"),
+        "PF_DASHBOARD_PASSWORD": "correct horse battery",
+    }
+    command = REPO / "host" / "bin" / "pf-dashboard-passwd"
+    r = subprocess.run([sys.executable, str(command)], cwd=decoy, env=env, capture_output=True, text=True, timeout=60)
+    assert DECOY_MESSAGE not in r.stderr + r.stdout
+    assert r.returncode == 0, r.stderr
+    assert (state / "secrets.json").exists() or any(state.iterdir()), "the password was saved in the state folder"

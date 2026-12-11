@@ -42,8 +42,10 @@ def main(argv: list[str]) -> int:
             pflib.die(f"Run it as {lab_user} or with sudo.")
         keep = [f"{k}={env[k]}" for k in ("PYTHONPATH", "PF_CONF", "PF_STATE_DIR") if env.get(k)]
         cmd = ["sudo", "-u", lab_user, "-H", "env", *keep, *cmd]
-    # UTF-8 bytes, which app.auth reads whatever the console's code page.
-    return subprocess.run(cmd, input=(pw + "\n").encode("utf-8"), env=env).returncode
+    # UTF-8 bytes, which app.auth reads whatever the console's code page. Run from the dashboard's own
+    # folder: python -m looks in the current folder before PYTHONPATH, and this command can be run from a
+    # folder that has an app.py of its own.
+    return subprocess.run(cmd, input=(pw + "\n").encode("utf-8"), env=env, cwd=str(app / "server")).returncode
 
 
 if __name__ == "__main__":
