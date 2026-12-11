@@ -107,11 +107,18 @@ STREAM_PHONES = ["R58X0101AAA", "R58X0102BBB", "R58X0103CCC", "R58X0104DDD"]
 
 @pytest.fixture()
 def stream_lab(lab):
-    """Four cool, online phones for the stream tests. The shared DEVICES list has a warm, a hot and an
-    unauthorized phone, so the stream tests bring their own. Returns the serials, P1 to P4."""
+    """Four cool, online phones for the stream tests, a stand-in scrcpy jar in the state folder, and a
+    clean stream module. The shared DEVICES list has a warm, a hot and an unauthorized phone, so the
+    stream tests bring their own. Returns the serials, P1 to P4."""
+    from app.services import stream
+    stream.reset()
+    phones._lock = asyncio.Lock()      # every asyncio.run makes a new loop; a lock keeps the first one it saw
     (FAKE / "devices").write_text("".join(f"{s} device SM_A156U 310 80\n" for s in STREAM_PHONES))
+    STATE.mkdir(parents=True, exist_ok=True)
+    (STATE / "scrcpy-server-5.0.1.jar").write_bytes(b"stand-in for the real scrcpy server jar")
     phones.invalidate()
-    return list(STREAM_PHONES)
+    yield list(STREAM_PHONES)
+    stream.reset()
 
 
 class Scrcpy:
