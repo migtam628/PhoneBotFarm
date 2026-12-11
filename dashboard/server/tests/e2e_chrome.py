@@ -189,7 +189,10 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
 
     with sync_playwright() as pw:
         exe = os.environ.get("PF_CHROME")
-        browser = pw.chromium.launch(**({"executable_path": exe} if exe else {"channel": "chrome"}), headless=True)
+        # pf-lab.test points at this machine but is not "localhost", so a page opened there is not a secure
+        # context, which is what the dashboard looks like over plain http://192.168... on the LAN.
+        browser = pw.chromium.launch(**({"executable_path": exe} if exe else {"channel": "chrome"}), headless=True,
+                                     args=["--host-resolver-rules=MAP pf-lab.test 127.0.0.1", "--no-proxy-server"])
         try:
             ctx = browser.new_context(viewport={"width": 1400, "height": 1100})
             page = ctx.new_page()
@@ -338,6 +341,33 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
                 btn.click()
                 until(lambda: not status()["sessions"], "no sessions after Pause live wall", 8, 0.25)
             check("leaving the screen and pausing the wall empties the sessions within 8 s", pause_wall)
+
+            # ---- plain http: the experience of opening the dashboard by its LAN address ----
+            def plain_http_falls_back():
+                lan = base.replace("127.0.0.1", "pf-lab.test")
+                p2 = ctx2 = None
+                try:
+                    ctx2 = browser.new_context(viewport={"width": 1400, "height": 1100})
+                    p2 = ctx2.new_page()
+                    p2.goto(lan + "/")
+                    assert p2.evaluate("window.isSecureContext") is False, "the plain-http page counts as a secure context"
+                    p2.locator('input[type="password"]').fill(PASSWORD)
+                    p2.get_by_role("button", name="Sign in").click()
+                    p2.get_by_text("still pictures that refresh every 30 seconds").wait_for(timeout=15000)
+                    p2.get_by_text("secure page (https)").first.wait_for(timeout=5000)
+                    assert p2.get_by_role("button", name="Pause live wall").is_disabled(), "Pause live wall should be off"
+                    until(lambda: p2.locator("img[src*='thumb.jpg']").count() >= 4, "still pictures on the wall", 15)
+                    assert p2.locator("canvas").count() == 0, "a canvas was drawn without live video"
+                    p2.get_by_title("Open PF-01's screen").click()
+                    p2.wait_for_url(f"**/screen/{P1}", timeout=10000)
+                    p2.get_by_text("pf-view").first.wait_for(timeout=10000)
+                    assert p2.locator("canvas").count() == 0, "the Screen page drew a live canvas on plain http"
+                    time.sleep(1.0)
+                    assert not status()["sessions"], "a stream started on plain http"
+                finally:
+                    if ctx2 is not None:
+                        ctx2.close()
+            check("over plain http the wall and the Screen page fall back to still pictures and say why", plain_http_falls_back)
 
             # ---- the whole run ----
             def clean_console():
