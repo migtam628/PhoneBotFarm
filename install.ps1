@@ -44,6 +44,11 @@ $PtUrl = "https://dl.google.com/android/repository/platform-tools-latest-windows
 $MaestroVersion = "2.13.0"
 $MaestroUrl = "https://github.com/mobile-dev-inc/Maestro/releases/download/cli-$MaestroVersion/maestro.zip"
 $MaestroSha256 = "ccc536679ed35e3a84b7e9e5c364f2371204c291fb331fec8c00e3e496dda5ff"
+# scrcpy server (live screens): the jar the dashboard pushes to each phone. Pinned and checked: update all three
+# installers together, and VERSION and JAR_SHA256 in dashboard/server/app/services/scrcpy_proto.py.
+$ScrcpyVersion = "5.0.1"
+$ScrcpyUrl = "https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-server-v5.0.1"
+$ScrcpySha256 = "764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536"
 $JavaUrl = "https://api.adoptium.net/v3/binary/latest/17/ga/windows/x64/jre/hotspot/normal/eclipse"
 $PythonVersion = "3.12.10"
 $PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-amd64.exe"
@@ -63,7 +68,7 @@ $Log = Join-Path $env:TEMP "phonebotfarm-install.log"
 $Detail = "$Log.detail"
 
 $script:Step = 0
-$script:Total = 10
+$script:Total = 11
 $script:Warnings = New-Object System.Collections.Generic.List[string]
 $script:DashUrl = ""
 $script:DashGenerated = ""
@@ -581,6 +586,29 @@ function Install-DashboardStep {
     Write-Info "Open it on your LAN or over Tailscale only. Never port-forward it."
 }
 
+function Install-ScrcpyStep {
+    Write-Step "Live screens (the scrcpy server the dashboard sends to each phone)"
+    if ($NoDashboard) { Write-Info "Skipped (-NoDashboard)"; return }
+    $jar = Join-Path $StateDir "scrcpy-server-$ScrcpyVersion.jar"
+    if (-not $DryRun -and (Test-Path $jar) -and ((Get-FileHash -Algorithm SHA256 $jar).Hash.ToLower() -eq $ScrcpySha256)) {
+        Write-Ok "scrcpy server $ScrcpyVersion already in place"
+        return
+    }
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ("scrcpy-server-" + [guid]::NewGuid().ToString("N") + ".jar")
+    Get-File $ScrcpyUrl $tmp
+    if (-not $DryRun) {
+        if ((Get-FileHash -Algorithm SHA256 $tmp).Hash.ToLower() -ne $ScrcpySha256) {
+            Remove-Item -Force $tmp -ErrorAction SilentlyContinue
+            Stop-Install "The scrcpy server download didn't match its checksum, so it wasn't installed. Run the installer again; if it keeps failing, the pinned file has changed upstream."
+        }
+        # Copy rather than move, so the file takes the state folder's private permissions, not the temp folder's.
+        Copy-Item -Force $tmp "$jar.new"
+        Move-Item -Force "$jar.new" $jar
+        Remove-Item -Force $tmp -ErrorAction SilentlyContinue
+    }
+    Write-Ok "scrcpy server $ScrcpyVersion in $StateDir"
+}
+
 function Get-TailscaleExe {
     $exe = Join-Path $env:ProgramFiles "Tailscale\tailscale.exe"
     if (Test-Path $exe) { return $exe }
@@ -611,6 +639,34 @@ function Install-TailscaleStep {
     } else {
         Write-Info "To connect it, run: tailscale up --unattended   (then open the link it prints)"
     }
+    Enable-TailscaleHttps $ts
+}
+
+# Browsers only decode live video on an https page. Tailscale Serve gives the dashboard one (https://<this PC>.<your
+# tailnet>.ts.net, reachable by your tailnet only). If the tailnet hasn't turned HTTPS on yet the command can wait
+# for that, so it gets half a minute and a failure is a warning, not an error.
+function Enable-TailscaleHttps([string]$ts) {
+    if ($NoDashboard) { return }
+    if ($DryRun) { Show-Dry "tailscale serve --bg $DashboardPort"; return }
+    if (Get-Output $ts @("ip", "-4")) {
+        $out = Join-Path $env:TEMP "pf-tailscale-serve.txt"
+        $p = Start-Process -FilePath $ts -ArgumentList @("serve", "--bg", "$DashboardPort") -PassThru -WindowStyle Hidden `
+            -RedirectStandardOutput $out -RedirectStandardError "$out.err"
+        $null = $p.Handle   # keeps the exit code readable once the process ends
+        if (-not $p.WaitForExit(30000)) { try { $p.Kill() } catch { } }
+        $p.WaitForExit()
+        if ($p.ExitCode -eq 0) {
+            $url = ((Get-Output $ts @("serve", "status")) -split "`n" | Where-Object { $_ -match "^https://" } | Select-Object -First 1)
+            if ($url) { $url = ($url -split "\s+")[0] } else { $url = "see: tailscale serve status" }
+            Write-Ok "https address for live video: $url"
+        } else {
+            Write-Warn "Tailscale couldn't set up the https address yet. Turn on HTTPS certificates (see below), then run: tailscale serve --bg $DashboardPort"
+        }
+    } else {
+        Write-Info "Once Tailscale is connected, run: tailscale serve --bg $DashboardPort   (the https address live video needs)"
+    }
+    Write-Info "One time, in your Tailscale admin console (https://login.tailscale.com/admin/dns): turn on HTTPS Certificates."
+    Write-Info "Without https the dashboard still works but shows still pictures. pf-view gives full speed from a computer next to the farm."
 }
 
 function Test-InstallStep {
@@ -694,6 +750,7 @@ try {
     Install-CommandsStep
     Install-MaestroStep
     Install-DashboardStep
+    Install-ScrcpyStep
     Install-TailscaleStep
     Test-InstallStep
     Show-Summary

@@ -7,6 +7,7 @@ appended to $FAKE/log.
 """
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -14,6 +15,7 @@ import zipfile
 from pathlib import Path
 
 F = Path(os.environ["FAKE"])
+SCRCPY_JAR_SHA256 = "764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536"  # pinned scrcpy v5.0.1 jar
 
 
 def append(path: Path, line: str) -> None:
@@ -131,6 +133,36 @@ def phone(s: str, args: list[str]) -> int:
                 f"    versionCode={code} minSdk=24 targetSdk=35\r\n    versionName={name}\r\n")
         else:
             out(f"Dexopt state:\r\n  Unable to find package: {pkg}\r\n")
+    elif args[0] == "push":
+        # $F/pushed/SERIAL marks that a jar was pushed; sha256sum then finds it.
+        log(s, args)
+        (F / "pushed").mkdir(exist_ok=True)
+        (F / "pushed" / s).write_text(args[2])
+        out(f"{args[1]}: 1 file pushed, 0 skipped.\n")
+    elif joined.startswith("shell sha256sum "):
+        if (F / "pushed" / s).is_file():
+            out(f"{SCRCPY_JAR_SHA256}  {args[2]}\n")
+        else:
+            out(f"sha256sum: {args[2]}: No such file or directory\n")
+            return 1
+    elif args[0] == "forward":
+        # `forward tcp:0 localabstract:NAME` picks a free port and prints it; the server started
+        # later by app_process listens on it. `forward --remove tcp:PORT` just gets logged.
+        log(s, args)
+        if args[1] == "--remove":
+            return 0
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        (F / "scrcpy").mkdir(exist_ok=True)
+        (F / "scrcpy" / f"{s}.port").write_text(str(port))
+        out(f"{port}\n")
+    elif args[0] == "shell" and "app_process" in args:
+        log(s, args)
+        i = args.index("com.genymobile.scrcpy.Server")
+        options = dict(a.split("=", 1) for a in args[i + 2:] if "=" in a)
+        import fake_scrcpy  # copied next to this file by the test setup
+        return fake_scrcpy.serve(s, args[i + 1], options)
     elif args[0] == "install":
         log(s, args)
         apk = args[-1]

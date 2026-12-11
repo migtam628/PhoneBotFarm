@@ -35,6 +35,7 @@ You need: the Beelink mini PC with Ubuntu Server 24.04 installed (guide 6.1), th
   It ends with a list of checks, all marked OK, and prints the dashboard address and password. Save the password in your password manager.
 - [ ] Reboot (`sudo reboot`), then SSH in again.
 - [ ] Log in to Tailscale once: `sudo tailscale up`, and open the link it prints.
+- [ ] In the Tailscale admin console (login.tailscale.com/admin/dns), turn on **HTTPS Certificates** (once, for the whole tailnet). Then `sudo tailscale serve --bg 8080` on the host, and `sudo tailscale serve status` shows the `https://pf-host.<tailnet>.ts.net` address. Live video only works on that https address; the plain `http://HOST-IP:8080` address shows still pictures.
 
 ## 3. Check the host
 
@@ -54,15 +55,19 @@ Run these over SSH. Each line says what to expect.
 - [ ] Check the router has **no** port forward to 8080, 7100 or 22. The dashboard is only for the LAN and Tailscale.
 - [ ] **Settings**: phones in the lab is 10, the temperature limits are 40 °C (warn) and 45 °C (unplug), and the alert webhook is set. Press **Send a test alert**, and the message arrives on your phone.
 - [ ] **Host**: add the Kasa plug. You see the hub's power draw. Don't power-cycle it yet.
+- [ ] The **Phones** page header now shows the plug too: **Hub on** and the watts. With no plug set up it says so and links to Settings. If three or more phones ever show as offline at once, a banner above the wall points at the hub, and **Power cycle hub** is the cure.
 
 ## 5. Phones: one first, then all ten
 
 - [ ] Plug in **one** phone, unlock it and tap **Always allow** on the USB debugging prompt.
 - [ ] On the **Phones** page it shows **Ready** within a minute, with battery and temperature. `pf-status` over SSH agrees.
-- [ ] Open it on the **Screen** page: tap, swipe and type work, and Home and Back respond.
+- [ ] Open it on the **Screen** page on the https address: the picture is live, tap, swipe, scroll and type work, Home and Back respond, and the page shows a frame rate and a link delay (a few tens of milliseconds on the LAN is normal; note yours).
+- [ ] On the **Phones** page the tile is live video too. **Pause live wall** returns it to the still picture.
 - [ ] Plug in the other nine, one at a time, tapping **Always allow** on each.
 - [ ] Press **Map hub ports** and follow it, so each phone's name (PF-01 to PF-10) matches its label and port.
 - [ ] Select all and press **Apply lab settings**. Every phone shows **Ready**, and the sentence at the top of the page says nothing needs attention.
+- [ ] On the **Screen** page switch on **Control all phones** with two or three phones ticked: a tap on the main phone lands on each of them, and a phone you unplug is shown as skipped (offline) instead of stopping the rest.
+- [ ] Wall tiles pause on warm phones: a phone at or above the warn temperature (40 °C) isn't streamed on the wall, so its tile stays a still picture until it cools (the Screen page can still open it). Don't treat that as a fault, but do find out why it is warm.
 - [ ] Leave them an hour. On the **Health** page, every phone's temperature stays under 40 °C and the battery holds at or below 80% (Battery protection on).
 
 ## 6. Your apps
@@ -91,7 +96,7 @@ Run these over SSH. Each line says what to expect.
 Do each once now, so a real failure isn't the first time.
 
 - [ ] Unplug one phone's cable. Within 10 minutes (the health check) the alert says only 9 of 10 phones are online, and the Phones page says which one. Plug it back in.
-- [ ] On **Host**, press **Power-cycle the hub**. All phones come back as **Ready** in about a minute.
+- [ ] On **Host** (or **Power cycle hub** in the Phones header), press **Power-cycle the hub**. All phones come back as **Ready** in about a minute, and the live tiles reconnect by themselves.
 - [ ] Start a test run, then restart the dashboard (`sudo systemctl restart pf-dashboard`). The run shows **Cut off by a restart**, and the phones are free again.
 - [ ] Reboot the host from the **Host** page. The dashboard, adb and STF come back by themselves, and schedules carry on.
 - [ ] Unplug the UPS from the wall for 30 seconds. Nothing restarts, and the phones stay connected.

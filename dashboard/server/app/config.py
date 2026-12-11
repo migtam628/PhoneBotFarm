@@ -155,6 +155,12 @@ class Settings:
     def stf_dir(self) -> Path:
         return self.pf_dir.parent / "stf"
 
+    @property
+    def scrcpy_jar(self) -> Path:
+        """The pinned scrcpy server the installer downloads. services/scrcpy_proto.py pins its
+        version and SHA-256; test_stream.py keeps this file name in step with that version."""
+        return STATE_DIR / "scrcpy-server-5.0.1.jar"
+
 
 def settings() -> Settings:
     """Read fresh each time, so edits made in the dashboard or by hand apply at once."""
