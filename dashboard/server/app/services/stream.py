@@ -59,6 +59,9 @@ CONNECT_SECONDS = 15.0         # and never longer than this in all
 SERVER_VERSION = proto.VERSION
 REMOTE_JAR = "/data/local/tmp/scrcpy-server-5.0.1.jar"
 PASTE_MAX = 100_000            # characters; scrcpy's own clipboard limit is far larger
+SYNC_MAX = 32                  # phones one main screen may follow; the wall limit stops it sooner
+SYNC_REPORT_GAP = 0.2          # the sync event goes out at most this often
+SYNC_READY_SECONDS = 5.0       # how long a newly started follower may take to send its first picture
 
 K_CONFIG, K_KEY, K_DELTA, K_SESSION = 0, 1, 2, 3
 KEYCODE_WAKEUP = 224
@@ -156,6 +159,7 @@ class Viewer:
         self._closed: dict | None = None
         self._gone = False
         self._cbs: list[Callable[[], None]] = []
+        self._sync: "Sync | None" = None          # a focus viewer that is steering other phones
 
     # -- what the browser reads --
 
@@ -189,6 +193,14 @@ class Viewer:
 
     async def send(self, msg: dict) -> None:
         self.session._input(self, msg)
+
+    def _steer(self, serials) -> None:
+        """A focus viewer's list of phones to follow (sync control). An empty list switches it off."""
+        if not isinstance(serials, list) or not all(isinstance(x, str) for x in serials):
+            raise TypeError("serials must be a list of strings")
+        if self._sync is None:
+            self._sync = Sync(self)
+        self._sync.follow(serials)
 
     # -- the session's side --
 
@@ -336,6 +348,7 @@ class Session:
     def _close_viewers(self, reason: str, detail: str = "") -> None:
         for v in self.viewers:
             v._close(reason, detail)
+        self._changed()                             # sync control reports a follower that just ended
 
     def stop(self, closed: tuple[str, str] | None = None) -> None:
         if closed:
@@ -616,13 +629,19 @@ class Session:
             if t == "ping":
                 v._push({"t": "pong", "n": int(msg.get("n", 0))})
                 return
+            if t == "sync":
+                if self.profile == "focus" and not v.internal and not v._gone:
+                    v._steer(msg["serials"])
+                return
             if t not in INPUT or v._gone:
                 return
             if self.profile == "wall" and not v.internal:
                 return                              # a wall tile is for looking at
-            if self.cw is None or self.state != "running":
-                return
+            if self.cw is None or self.state != "running" or not self.width:
+                return                              # not up yet: a finger put down now would be remembered, never sent
             getattr(self, f"_in_{t}")(v, msg)
+            if v._sync:
+                v._sync.copy(msg)                   # only after the main phone took it: a bad message goes nowhere
         except (KeyError, TypeError, ValueError, AttributeError):
             pass                                    # a malformed message from a browser is ignored
 
@@ -699,6 +718,162 @@ class Session:
             self._ctl(proto.set_clipboard(0, s, True))      # sequence 0: the phone sends no acknowledgement
 
 
+# ---------- sync control: one main screen steers many phones ----------
+
+class Sync:
+    """Held by a focus viewer. Follows other phones through internal viewers on their wall sessions,
+    copies the main screen's input to them, and tells the browser which phones are keeping up.
+
+    The phones are the same model, so a position is a fraction of the screen and carries over. A follower
+    that is not running is left out (it catches up by itself when its session recovers), and one turned
+    sideways is left out of touch and scroll, which would otherwise land somewhere else entirely."""
+
+    def __init__(self, leader: Viewer):
+        self.leader = leader
+        self.wanted: list[str] = []
+        self.followers: dict[str, Viewer] = {}
+        self.refused: dict[str, str] = {}           # wanted, but could not be followed: serial -> reason
+        self._task: asyncio.Task | None = None
+        self._dirty = False
+        self._closed = False
+        self._timer: asyncio.TimerHandle | None = None
+        self._last = float("-inf")
+        self._sent: dict | None = None
+        leader.on_change(self._changed)
+
+    # -- choosing who follows --
+
+    def follow(self, serials: list[str]) -> None:
+        """The browser's list. Every call tries the phones that were left out again."""
+        own, want = self.leader.session.serial, []
+        for raw in serials[:SYNC_MAX]:
+            serial = phones.resolve(raw)
+            if serial != own and serial not in want:
+                want.append(serial)
+        self.wanted = want
+        self._dirty = True
+        if self._task is None or self._task.done():
+            self._task = asyncio.get_running_loop().create_task(self._work())
+
+    async def _work(self) -> None:
+        try:
+            while self._dirty and not self._closed:
+                self._dirty = False
+                for serial in [s for s, f in self.followers.items() if s not in self.wanted or f._closed is not None]:
+                    await self._drop(serial)
+                self.refused.clear()
+                await asyncio.gather(*(self._join(s) for s in self.wanted if s not in self.followers))
+        finally:
+            if not self._closed:
+                self._report(force=True)
+
+    async def _join(self, serial: str) -> None:
+        try:
+            fv = await attach(serial, "wall", internal=True)
+        except StreamError as e:
+            self.refused[serial] = e.reason if e.reason in ("offline", "warm", "limit") else "start-failed"
+            return
+        except Exception:
+            log.exception("sync: attaching %s failed", serial)
+            self.refused[serial] = "start-failed"
+            return
+        if self._closed or serial not in self.wanted:
+            await detach(fv)                        # sync ended while this phone was starting
+            return
+        ready = asyncio.Event()
+        fv.on_change(lambda: ready.set() if fv.session.width else None)
+        fv.on_change(self._changed)
+        self.followers[serial] = fv
+        if not fv.session.width:                    # started a moment ago: let its first picture arrive, so the report is true
+            try:
+                await asyncio.wait_for(ready.wait(), SYNC_READY_SECONDS)
+            except asyncio.TimeoutError:
+                pass                                # it stays listed as waiting
+
+    async def _drop(self, serial: str) -> None:
+        fv = self.followers.pop(serial, None)
+        if fv is not None:
+            await detach(fv)
+
+    async def close(self) -> None:
+        """The main screen is gone, or sync was switched off for good. Every follower is let go."""
+        self._closed = True
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        t = self._task
+        if t is not None and not t.done():
+            t.cancel()
+            await asyncio.gather(t, return_exceptions=True)
+        for serial in list(self.followers):
+            await self._drop(serial)
+
+    # -- copying input --
+
+    def _turned(self, follower: "Session") -> bool:
+        a, b = self.leader.session, follower
+        return bool(a.width and b.width) and (a.width < a.height) != (b.width < b.height)
+
+    def copy(self, msg: dict) -> None:
+        """Do what the main screen just did on every follower, with each one's own screen size."""
+        lead = self.leader
+        if lead._closed is not None or lead.session.state != "running":
+            return
+        touchy = msg.get("t") in ("touch", "scroll")
+        for fv in list(self.followers.values()):
+            if fv._closed is not None:
+                continue
+            if touchy and self._turned(fv.session):
+                fv.session._release(fv)             # a finger it already holds comes up; none goes down
+                continue
+            fv.session._input(fv, msg)
+
+    # -- telling the browser --
+
+    def _changed(self) -> None:
+        """A state or size changed, on the main phone or a follower."""
+        lead = self.leader
+        if lead._closed is not None or lead.session.state != "running":
+            for fv in self.followers.values():      # nobody is steering: no finger stays down on a follower
+                fv.session._release(fv)
+        if self._closed or self._timer is not None or (self._task is not None and not self._task.done()):
+            return                                  # while phones are being added, one report follows when that's done
+        loop = asyncio.get_running_loop()
+        self._timer = loop.call_later(max(0.0, self._last + SYNC_REPORT_GAP - loop.time()), self._tick)
+
+    def _tick(self) -> None:
+        self._timer = None
+        if not self._closed:
+            self._report()
+
+    def _status(self) -> dict:
+        active, skipped = [], []
+        for serial in self.wanted:
+            fv = self.followers.get(serial)
+            if fv is None:
+                skipped.append({"serial": serial, "reason": self.refused.get(serial, "waiting")})
+            elif fv._closed is not None:
+                why = fv._closed["reason"]
+                skipped.append({"serial": serial, "reason": why if why in ("warm", "offline", "limit") else
+                                "offline" if why == "device-lost" else "start-failed"})
+            elif fv.session.state != "running" or not fv.session.width:
+                skipped.append({"serial": serial, "reason": "waiting"})
+            elif self._turned(fv.session):
+                skipped.append({"serial": serial, "reason": "rotated"})
+            else:
+                active.append(serial)
+        return {"t": "sync", "active": active, "skipped": skipped}
+
+    def _report(self, force: bool = False) -> None:
+        if self.leader._gone:
+            return
+        status = self._status()
+        self._last = asyncio.get_running_loop().time()
+        if force or status != self._sent:
+            self._sent = status
+            self.leader._push(status)
+
+
 # ---------- the module's public face ----------
 
 async def _admit(serial: str, profile: str) -> None:
@@ -758,6 +933,8 @@ async def detach(viewer: Viewer) -> None:
         s.viewers.remove(viewer)
         if not s.viewers:
             s._schedule_idle()
+    if viewer._sync:
+        await viewer._sync.close()                  # the followers' fingers come up too
 
 
 def sessions() -> list[dict]:

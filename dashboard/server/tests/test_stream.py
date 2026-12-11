@@ -50,6 +50,8 @@ async def until(viewer, done, timeout=15):
         seen.append(item)
         if done(item):
             return seen
+        if time.monotonic() > end:     # a stream of frames must not keep a missing event from timing out
+            raise asyncio.TimeoutError(f"no matching item in {timeout}s; last {str(item)[:80]}")
 
 
 async def wait_for(fn, wait=8.0):
@@ -360,6 +362,26 @@ def test_malformed_input_is_ignored(stream_lab, scrcpy):
     run(body)
 
 
+def test_touch_before_the_picture_size_is_known_leaves_no_finger(stream_lab, scrcpy):
+    """Just after a phone starts there is a moment with no picture size. A finger put down then must not be
+    remembered as down when nothing was sent: its 'up' would lift a finger that never landed."""
+    P1 = stream_lab[0]
+
+    async def body():
+        v = await stream.attach(P1, "focus")
+        await take(v, 3)
+        s = stream._sessions[(P1, "focus")]
+        size = (s.width, s.height)
+        s.width = s.height = 0
+        await v.send({"t": "touch", "a": "down", "id": 0, "x": 0.5, "y": 0.5})
+        assert s.slots == {}
+        s.width, s.height = size
+        await v.send({"t": "touch", "a": "up", "id": 0, "x": 0.5, "y": 0.5})
+        await asyncio.sleep(0.2)
+        assert scrcpy.control(P1) == []
+    run(body)
+
+
 def test_two_viewers_use_different_pointer_ids(stream_lab, scrcpy):
     P1 = stream_lab[0]
 
@@ -524,4 +546,287 @@ def test_tab_closed_during_start_leaves_nothing_running(stream_lab, monkeypatch)
             await tab
         assert await wait_for(lambda: stream.sessions() == [], wait=10)
         assert await wait_for(lambda: not servers(), wait=10)
+    run(body)
+
+
+# ---------- sync control: one main screen drives many phones ----------
+
+def is_sync(item, **want):
+    return isinstance(item, dict) and item.get("t") == "sync" and all(item[k] == v for k, v in want.items())
+
+
+async def start_sync(leader, serials, active=None):
+    """Turn sync on the way the browser does, then wait for the server's report that settles it."""
+    await leader.send({"t": "sync", "serials": serials})
+    want = serials if active is None else active
+    return (await until(leader, lambda i: is_sync(i, active=want), timeout=20))[-1]
+
+
+def keys(scrcpy, serial):
+    return [(m["action"], m["code"]) for m in scrcpy.control(serial) if m["type"] == "key"]
+
+
+async def main_screen(P1):
+    leader = await stream.attach(P1, "focus")
+    await take(leader, 3)                           # hello, session, config: the picture size is known
+    return leader
+
+
+def test_sync_event_lists_active_and_skipped(stream_lab):
+    P1, P2, P3, _ = stream_lab
+
+    async def body():
+        leader = await main_screen(P1)
+        await leader.send({"t": "sync", "serials": [P2, P3]})
+        first = (await until(leader, is_sync))[-1]
+        assert first == {"t": "sync", "active": [P2, P3], "skipped": []}
+        assert {s["profile"] for s in stream.sessions() if s["serial"] in (P2, P3)} == {"wall"}
+    run(body)
+
+
+def test_sync_copies_input_to_followers(stream_lab, scrcpy):
+    P1, P2, P3, P4 = stream_lab
+
+    async def body():
+        leader = await main_screen(P1)
+        await start_sync(leader, [P2, P3])
+        for a in ("down", "move", "up"):
+            await leader.send({"t": "touch", "a": a, "id": 0, "x": 0.25, "y": 0.75})
+        await leader.send({"t": "key", "a": "down", "code": 66})
+        await leader.send({"t": "paste", "s": "ñ"})
+        assert await wait_for(lambda: all(len(scrcpy.control(s)) >= 5 for s in (P1, P2, P3)))
+        main = scrcpy.control(P1)
+        assert [m["type"] for m in main] == ["touch", "touch", "touch", "key", "clipboard"]
+        assert (main[0]["x"], main[0]["y"]) == (36, 192)
+        assert scrcpy.control(P2) == main and scrcpy.control(P3) == main      # identical fields, every phone
+        await asyncio.sleep(0.3)
+        assert scrcpy.control(P4) == []                                        # P4 was never ticked
+    run(body)
+
+
+def test_sync_ignored_from_wall_viewer_and_unknown_serial(stream_lab):
+    P1, P2, P3, _ = stream_lab
+
+    async def body():
+        wall = await stream.attach(P2, "wall")
+        await take(wall, 3)
+        await wall.send({"t": "sync", "serials": [P3]})
+        await asyncio.sleep(0.5)
+        assert all(s["serial"] != P3 for s in stream.sessions())               # nothing was started for it
+        assert wall.queued() < 100 and not any(is_sync(i) for i in [await wall.next() for _ in range(min(wall.queued(), 5))])
+        leader = await main_screen(P1)
+        await leader.send({"t": "sync", "serials": ["NOSUCHPHONE", P1, P1]})   # own serial is ignored
+        ev = (await until(leader, is_sync))[-1]
+        assert ev == {"t": "sync", "active": [], "skipped": [{"serial": "NOSUCHPHONE", "reason": "offline"}]}
+    run(body)
+
+
+def test_sync_reports_skipped_and_recovers(stream_lab, lab, scrcpy, monkeypatch):
+    """Review focus 4: a synced phone must never silently fall behind."""
+    P1, P2, P3, P4 = stream_lab
+    monkeypatch.setattr(stream, "RECOVER_POLL_SECONDS", 0.2)
+
+    async def body():
+        leader = await main_screen(P1)
+        await start_sync(leader, [P2, P3])
+        plug = lab["fake"] / "unplugged" / P3
+        plug.touch()
+        ev = (await until(leader, lambda i: is_sync(i) and i["skipped"], timeout=20))[-1]
+        assert ev == {"t": "sync", "active": [P2], "skipped": [{"serial": P3, "reason": "waiting"}]}
+        await leader.send({"t": "key", "a": "down", "code": 4})
+        assert await wait_for(lambda: keys(scrcpy, P2) == [(0, 4)])
+        assert keys(scrcpy, P3) == []                                          # the missing phone got nothing
+        plug.unlink()
+        await until(leader, lambda i: is_sync(i, active=[P2, P3], skipped=[]), timeout=20)
+        await leader.send({"t": "key", "a": "down", "code": 3})
+        assert await wait_for(lambda: keys(scrcpy, P3) == [(0, 3)])            # it rejoined by itself
+    run(body)
+
+
+def test_sync_reports_a_warm_phone_and_takes_it_when_sync_is_sent_again(stream_lab, lab, scrcpy):
+    P1, P2, P3, P4 = stream_lab
+
+    async def body():
+        devices_file(lab, [(P1, "device", 310), (P2, "device", 310), (P3, "device", 310), (P4, "device", 415)])
+        leader = await main_screen(P1)
+        ev = await start_sync(leader, [P2, P4], active=[P2])
+        assert ev["skipped"] == [{"serial": P4, "reason": "warm"}]
+        devices_file(lab, [(P1, "device", 310), (P2, "device", 310), (P3, "device", 310), (P4, "device", 320)])
+        await leader.send({"t": "sync", "serials": [P2, P4]})                   # the person ticks it again
+        await until(leader, lambda i: is_sync(i, active=[P2, P4], skipped=[]), timeout=20)
+        await leader.send({"t": "key", "a": "down", "code": 4})
+        assert await wait_for(lambda: keys(scrcpy, P4) == [(0, 4)])
+    run(body)
+
+
+def test_sync_over_the_wall_limit_is_reported(stream_lab, monkeypatch):
+    P1, P2, P3, P4 = stream_lab
+    monkeypatch.setattr(stream, "MAX_SESSIONS", {"wall": 2, "focus": 2})
+
+    async def body():
+        leader = await main_screen(P1)
+        await leader.send({"t": "sync", "serials": [P2, P3, P4]})
+        ev = (await until(leader, is_sync, timeout=20))[-1]
+        assert len(ev["active"]) == 2
+        assert [s["reason"] for s in ev["skipped"]] == ["limit"]
+    run(body)
+
+
+def test_sync_skips_rotated_follower_for_touch_only(stream_lab, scrcpy):
+    """Review focus 2: a touch aimed at a sideways phone would land somewhere else entirely."""
+    P1, P2, P3, _ = stream_lab
+
+    async def body():
+        leader = await main_screen(P1)
+        await start_sync(leader, [P2, P3])
+        scrcpy.rotate(P2)
+        ev = (await until(leader, lambda i: is_sync(i) and i["skipped"], timeout=20))[-1]
+        assert ev == {"t": "sync", "active": [P3], "skipped": [{"serial": P2, "reason": "rotated"}]}
+        await leader.send({"t": "touch", "a": "down", "id": 0, "x": 0.5, "y": 0.5})
+        await leader.send({"t": "touch", "a": "up", "id": 0, "x": 0.5, "y": 0.5})
+        await leader.send({"t": "scroll", "x": 0.5, "y": 0.5, "dx": 0, "dy": 1})
+        await leader.send({"t": "key", "a": "down", "code": 4})
+        assert await wait_for(lambda: len(scrcpy.control(P1)) >= 4 and len(scrcpy.control(P3)) >= 4)    # down, up, scroll, key
+        assert [m["type"] for m in scrcpy.control(P2)] == ["key"]              # keys still go; touch and scroll don't
+        scrcpy.unrotate(P2)
+        await until(leader, lambda i: is_sync(i, active=[P2, P3], skipped=[]), timeout=20)
+        await leader.send({"t": "touch", "a": "down", "id": 0, "x": 0.5, "y": 0.5})
+        assert await wait_for(lambda: [m["type"] for m in scrcpy.control(P2)] == ["key", "touch"])
+    run(body)
+
+
+def test_a_follower_that_turns_mid_gesture_does_not_keep_a_finger_down(stream_lab, scrcpy):
+    P1, P2, _, _ = stream_lab
+
+    async def body():
+        leader = await main_screen(P1)
+        await start_sync(leader, [P2])
+        await leader.send({"t": "touch", "a": "down", "id": 0, "x": 0.5, "y": 0.5})
+        assert await wait_for(lambda: len(scrcpy.control(P2)) >= 1)
+        scrcpy.rotate(P2)
+        await until(leader, lambda i: is_sync(i, skipped=[{"serial": P2, "reason": "rotated"}]), timeout=20)
+        await leader.send({"t": "touch", "a": "move", "id": 0, "x": 0.6, "y": 0.5})
+        assert await wait_for(lambda: scrcpy.control(P2)[-1]["action"] == 1)   # lifted, not left held
+    run(body)
+
+
+def test_sync_off_lifts_fingers_everywhere(stream_lab, scrcpy):
+    """Review focus 3."""
+    P1, P2, P3, _ = stream_lab
+
+    async def body():
+        leader = await main_screen(P1)
+        await start_sync(leader, [P2, P3])
+        await leader.send({"t": "touch", "a": "down", "id": 0, "x": 0.5, "y": 0.5})
+        assert await wait_for(lambda: all(len(scrcpy.control(s)) >= 1 for s in (P1, P2, P3)))
+        await leader.send({"t": "sync", "serials": []})
+        ev = (await until(leader, is_sync))[-1]
+        assert ev == {"t": "sync", "active": [], "skipped": []}
+        assert await wait_for(lambda: all(scrcpy.control(s)[-1]["action"] == 1 for s in (P2, P3)))
+        assert scrcpy.control(P1)[-1]["action"] == 0                           # the main phone's finger is still down
+        await leader.send({"t": "key", "a": "down", "code": 4})                # and nothing is copied any more
+        assert await wait_for(lambda: keys(scrcpy, P1) == [(0, 4)])
+        await asyncio.sleep(0.3)
+        assert keys(scrcpy, P2) == [] and keys(scrcpy, P3) == []
+    run(body)
+
+
+def test_leader_disconnect_with_sync_sends_up_everywhere(stream_lab, scrcpy, monkeypatch):
+    P1, P2, P3, _ = stream_lab
+    monkeypatch.setattr(stream, "IDLE_STOP_SECONDS", 0.2)
+
+    async def body():
+        leader = await main_screen(P1)
+        await start_sync(leader, [P2, P3])
+        await leader.send({"t": "touch", "a": "down", "id": 0, "x": 0.5, "y": 0.5})
+        assert await wait_for(lambda: all(len(scrcpy.control(s)) >= 1 for s in (P1, P2, P3)))
+        await stream.detach(leader)
+        assert await wait_for(lambda: all(len(scrcpy.control(s)) >= 2 and scrcpy.control(s)[-1]["action"] == 1
+                                          for s in (P1, P2, P3)))
+        assert await wait_for(lambda: stream.sessions() == [])                   # followers don't keep phones streaming
+        assert await wait_for(lambda: not servers())
+    run(body)
+
+
+def test_followers_get_no_frames_but_share_the_session(stream_lab, lab, monkeypatch):
+    P1, P2, P3, _ = stream_lab
+    monkeypatch.setattr(stream, "IDLE_STOP_SECONDS", 0.2)
+
+    async def body():
+        watcher = await stream.attach(P2, "wall")                               # a wall tile someone is looking at
+        leader = await main_screen(P1)
+        await start_sync(leader, [P2, P3])
+        assert len([ln for ln in log_lines(lab, "app_process") if P2 in ln]) == 1   # one phone-side server for P2
+        followers = leader._sync.followers
+        await until(watcher, frame(2))
+        await asyncio.sleep(0.3)
+        assert followers[P2].queued() == 0 and followers[P3].queued() == 0      # they are never sent frames
+        assert {s["serial"]: s["viewers"] for s in stream.sessions() if s["profile"] == "wall"} == {P2: 2, P3: 1}
+        await leader.send({"t": "sync", "serials": []})
+        await until(leader, lambda i: is_sync(i, active=[]))
+        await asyncio.sleep(0.6)
+        assert [(s["serial"], s["profile"]) for s in stream.sessions() if s["profile"] == "wall"] == [(P2, "wall")]
+        await until(watcher, frame(2))                                         # the tile never blinked
+    run(body)
+
+
+def test_sync_keeps_order_per_follower(stream_lab, scrcpy):
+    P1, P2, P3, _ = stream_lab
+
+    async def body():
+        leader = await main_screen(P1)
+        await start_sync(leader, [P2, P3])
+        await leader.send({"t": "touch", "a": "down", "id": 0, "x": 0.0, "y": 0.5})
+        for i in range(1, 51):
+            await leader.send({"t": "touch", "a": "move", "id": 0, "x": i / 100, "y": 0.5})
+        await leader.send({"t": "touch", "a": "up", "id": 0, "x": 0.5, "y": 0.5})
+        assert await wait_for(lambda: all(len(scrcpy.control(s)) >= 52 for s in (P1, P2, P3)))
+        xs = {s: [m["x"] for m in scrcpy.control(s)] for s in (P1, P2, P3)}
+        assert xs[P1] == xs[P2] == xs[P3]
+        assert xs[P1][1:51] == sorted(xs[P1][1:51])                             # in the order they were made
+    run(body)
+
+
+def test_sync_stops_copying_when_the_main_phone_is_not_running(stream_lab, lab, scrcpy, monkeypatch):
+    """The person is looking at a frozen main screen; phones they can't see must not be tapped blind."""
+    P1, P2, _, _ = stream_lab
+    monkeypatch.setattr(stream, "RECOVER_SECONDS", 30)
+    monkeypatch.setattr(stream, "RECOVER_POLL_SECONDS", 0.2)
+
+    async def body():
+        leader = await main_screen(P1)
+        await start_sync(leader, [P2])
+        await leader.send({"t": "touch", "a": "down", "id": 0, "x": 0.5, "y": 0.5})
+        assert await wait_for(lambda: len(scrcpy.control(P2)) >= 1)
+        (lab["fake"] / "unplugged" / P1).touch()
+        await until(leader, lambda i: i == {"t": "status", "state": "waiting"}, timeout=20)
+        assert await wait_for(lambda: scrcpy.control(P2)[-1]["action"] == 1)     # no finger left down on a phone nobody is steering
+        await leader.send({"t": "key", "a": "down", "code": 4})
+        await asyncio.sleep(0.4)
+        assert keys(scrcpy, P2) == []
+    run(body)
+
+
+def test_switching_sync_on_respects_the_start_cap(stream_lab, monkeypatch):
+    P1, P2, P3, P4 = stream_lab
+    state = {"active": 0, "peak": 0}
+    original = stream.Session._do_start
+
+    async def spy(self):
+        if self.profile == "wall":
+            state["active"] += 1
+            state["peak"] = max(state["peak"], state["active"])
+        try:
+            await asyncio.sleep(0.2)
+            return await original(self)
+        finally:
+            if self.profile == "wall":
+                state["active"] -= 1
+    monkeypatch.setattr(stream, "MAX_CONCURRENT_STARTS", 2)
+    monkeypatch.setattr(stream.Session, "_do_start", spy)
+
+    async def body():
+        leader = await main_screen(P1)
+        await start_sync(leader, [P2, P3, P4])
+        assert state["peak"] == 2
     run(body)
