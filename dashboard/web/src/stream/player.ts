@@ -1,0 +1,305 @@
+/** The browser end of a live phone screen: a WebSocket in, WebCodecs out, a canvas to look at.
+ *
+ * Latency is the whole point of this file, so it never queues. Frames are decoded as they arrive; if the
+ * decoder falls behind, deltas are dropped until the next key frame (the picture freezes for a moment
+ * instead of running late); and only the newest decoded frame is painted. */
+import { codecFromSps, splitNalus, withConfig } from "./annexb.ts";
+import { parseEvent, parseFrame, pingMsg } from "./protocol.ts";
+import type { Frame, StreamEvent } from "./protocol.ts";
+
+export type PlayerState = "connecting" | "live" | "waiting" | "closed" | "unsupported";
+
+export interface PlayerOptions {
+  url: string;
+  canvas: HTMLCanvasElement;
+  onState(s: PlayerState, detail?: string): void;
+  onStats(s: { fps: number; rttMs: number | null }): void;
+  onEvent(e: StreamEvent): void;
+  /** The picture's size, first and again whenever the phone turns. */
+  onSize?(width: number, height: number): void;
+}
+
+/** WebCodecs only exists on https pages (and localhost). Without it the page falls back to screenshots. */
+export function streamSupport(env: { isSecureContext: boolean; hasVideoDecoder: boolean }): { ok: boolean; message: string } {
+  if (!env.isSecureContext)
+    return {
+      ok: false,
+      message:
+        "Live video needs a secure page (https). Open the dashboard through its https address, or use pf-view for full-speed control.",
+    };
+  if (!env.hasVideoDecoder)
+    return { ok: false, message: "This browser can't decode live video. Use a current Chrome, Edge or Safari, or use pf-view." };
+  return { ok: true, message: "" };
+}
+
+/** Reasons and close codes where trying again would only fail the same way. */
+const FINAL_CODES = new Set([4401, 4403, 4404]);
+const FINAL_REASONS = new Set(["warm", "jar-missing", "version"]);
+
+export function shouldReconnect(code: number, reason: string): boolean {
+  return !FINAL_CODES.has(code) && !FINAL_REASONS.has(reason);
+}
+
+/** Wait before reconnect attempt number `attempt` (0 is the first retry): 0.5 s, doubling, up to 5 s. */
+export function backoffMs(attempt: number): number {
+  return Math.min(5000, 500 * 2 ** Math.max(0, attempt));
+}
+
+/** Plain words for a stream that has ended for good. The server's own sentence is used when it has one. */
+export function closedText(code: number, reason: string, detail: string): string {
+  if (code === 4401) return "You've been signed out. Sign in again to see the phone.";
+  if (code === 4403) return "The dashboard was opened from a different address. Reload the page from the usual one.";
+  if (code === 4404) return "That phone isn't available.";
+  if (reason === "warm") return "Too warm to stream. It starts again when the phone cools down.";
+  if (reason === "jar-missing") return "The live-video helper isn't installed on the host. Run the installer again.";
+  if (reason === "version") return "The live-video helper on the host is the wrong version. Run the installer again, then reload.";
+  return detail || "The live view ended.";
+}
+
+/** Delta frames are dropped once this many are waiting to be decoded. */
+const QUEUE_LIMIT = 3;
+const PING_EVERY_MS = 2000;
+
+export class StreamPlayer {
+  private o: PlayerOptions;
+  private ws: WebSocket | null = null;
+  private decoder: VideoDecoder | null = null;
+  private config: Uint8Array | null = null;
+  private needKey = true;
+  private newest: VideoFrame | null = null;
+  private raf = 0;
+  private painted = 0;
+  private timers: number[] = [];
+  private retry = 0;
+  private retryTimer = 0;
+  private stopped = true;
+  private state: PlayerState | "" = "";
+  private closedEvent: { reason: string; detail: string } | null = null;
+  private serverState = "";
+  private pings = new Map<number, number>();
+  private pingN = 0;
+  private rtt: number | null = null;
+  private gotFrame = false;
+
+  constructor(opts: PlayerOptions) {
+    this.o = opts;
+  }
+
+  start(): void {
+    if (!this.stopped) return;
+    this.stopped = false;
+    const env = { isSecureContext: window.isSecureContext, hasVideoDecoder: typeof VideoDecoder !== "undefined" };
+    const support = streamSupport(env);
+    if (!support.ok) {
+      this.setState("unsupported", support.message);
+      return;
+    }
+    this.retry = 0;
+    this.connect();
+    this.timers.push(
+      window.setInterval(() => this.ping(), PING_EVERY_MS),
+      window.setInterval(() => this.report(), 1000),
+    );
+  }
+
+  stop(): void {
+    this.stopped = true;
+    for (const t of this.timers) window.clearInterval(t);
+    this.timers = [];
+    window.clearTimeout(this.retryTimer);
+    cancelAnimationFrame(this.raf);
+    this.raf = 0;
+    const ws = this.ws;
+    this.ws = null;
+    if (ws) {
+      ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+      ws.close();
+    }
+    this.dropDecoder();
+    this.state = "";
+  }
+
+  /** Send an input message (built with the helpers in protocol.ts). Quietly dropped while not connected. */
+  send(msg: string): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(msg);
+  }
+
+  private setState(s: PlayerState, detail?: string): void {
+    if (s === this.state && !detail) return;
+    this.state = s;
+    this.o.onState(s, detail);
+  }
+
+  private connect(): void {
+    if (this.stopped) return;
+    this.closedEvent = null;
+    this.serverState = "";
+    this.gotFrame = false;
+    this.needKey = true;
+    this.config = null;
+    this.setState("connecting");
+    const ws = new WebSocket(this.o.url);
+    ws.binaryType = "arraybuffer";
+    this.ws = ws;
+    ws.onmessage = (m) => {
+      if (this.ws !== ws) return;
+      if (typeof m.data === "string") this.onText(m.data);
+      else this.onBinary(m.data as ArrayBuffer);
+    };
+    ws.onclose = (e) => {
+      if (this.ws !== ws || this.stopped) return;
+      this.ws = null;
+      this.dropDecoder();
+      const reason = this.closedEvent?.reason ?? "";
+      if (!shouldReconnect(e.code, reason)) {
+        this.setState("closed", closedText(e.code, reason, this.closedEvent?.detail ?? ""));
+        return;
+      }
+      this.setState("waiting", this.closedEvent?.detail || "Reconnecting…");
+      this.retryTimer = window.setTimeout(() => this.connect(), backoffMs(this.retry++));
+    };
+    ws.onerror = () => {}; // onclose follows and does the work
+  }
+
+  private onText(text: string): void {
+    const e = parseEvent(text);
+    if (!e) return;
+    if (e.t === "closed") this.closedEvent = { reason: e.reason, detail: e.detail };
+    else if (e.t === "status") {
+      this.serverState = e.state;
+      if (e.state === "waiting") this.setState("waiting", "Waiting for the phone…");
+      else if (e.state === "running" && this.gotFrame) this.setState("live");
+    } else if (e.t === "pong") {
+      const sent = this.pings.get(e.n);
+      if (sent !== undefined) {
+        this.rtt = Math.round(performance.now() - sent);
+        this.pings.delete(e.n);
+      }
+    }
+    this.o.onEvent(e);
+  }
+
+  private onBinary(buf: ArrayBuffer): void {
+    let f: Frame;
+    try {
+      f = parseFrame(buf);
+    } catch {
+      return; // a corrupt frame: wait for the next key frame
+    }
+    if (f.kind === "session") {
+      const c = this.o.canvas;
+      if (c.width !== f.width || c.height !== f.height) {
+        c.width = f.width;
+        c.height = f.height;
+      }
+      this.o.onSize?.(f.width, f.height);
+      return;
+    }
+    if (f.kind === "config") {
+      this.config = f.data;
+      this.configure();
+      return;
+    }
+    const dec = this.decoder;
+    if (!dec || dec.state !== "configured" || !this.config) return;
+    if (f.kind === "delta") {
+      if (this.needKey) return;
+      if (dec.decodeQueueSize > QUEUE_LIMIT) {
+        this.needKey = true; // fell behind: skip to the next key frame rather than run late
+        return;
+      }
+    }
+    const key = f.kind === "key";
+    try {
+      dec.decode(
+        new EncodedVideoChunk({
+          type: key ? "key" : "delta",
+          timestamp: f.ptsUs,
+          data: key ? withConfig(this.config, f.data) : f.data,
+        }),
+      );
+      if (key) this.needKey = false;
+    } catch {
+      this.dropDecoder();
+      this.needKey = true;
+    }
+  }
+
+  private configure(): void {
+    const config = this.config;
+    if (!config) return;
+    const sps = splitNalus(config).find((n) => n.length > 3 && (n[0] & 0x1f) === 7);
+    if (!sps) return;
+    this.dropDecoder();
+    try {
+      const dec = new VideoDecoder({
+        output: (frame) => this.onDecoded(frame),
+        error: () => {
+          this.decoder = null;
+          this.needKey = true;
+        },
+      });
+      dec.configure({ codec: codecFromSps(sps), optimizeForLatency: true });
+      this.decoder = dec;
+      this.needKey = true;
+    } catch {
+      this.decoder = null;
+    }
+  }
+
+  private dropDecoder(): void {
+    const d = this.decoder;
+    this.decoder = null;
+    if (d && d.state !== "closed") {
+      try {
+        d.close();
+      } catch {
+        /* already closed */
+      }
+    }
+    if (this.newest) {
+      this.newest.close();
+      this.newest = null;
+    }
+  }
+
+  private onDecoded(frame: VideoFrame): void {
+    this.newest?.close(); // a frame nobody saw is a frame we were too slow for; show the newest instead
+    this.newest = frame;
+    if (!this.raf) this.raf = requestAnimationFrame(() => this.paint());
+  }
+
+  private paint(): void {
+    this.raf = 0;
+    const frame = this.newest;
+    this.newest = null;
+    if (!frame || this.stopped) {
+      frame?.close();
+      return;
+    }
+    const c = this.o.canvas;
+    const ctx = c.getContext("2d");
+    if (ctx) ctx.drawImage(frame, 0, 0, c.width, c.height);
+    frame.close();
+    this.painted++;
+    if (!this.gotFrame) {
+      this.gotFrame = true;
+      this.retry = 0; // a working stream earns a fresh backoff
+      this.setState(this.serverState === "waiting" ? "waiting" : "live");
+    } else if (this.state === "waiting" && this.serverState === "running") this.setState("live");
+  }
+
+  private ping(): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    const n = ++this.pingN;
+    this.pings.set(n, performance.now());
+    if (this.pings.size > 8) this.pings.delete(this.pings.keys().next().value as number);
+    this.send(pingMsg(n));
+  }
+
+  private report(): void {
+    const fps = this.painted;
+    this.painted = 0;
+    this.o.onStats({ fps, rttMs: this.rtt });
+  }
+}

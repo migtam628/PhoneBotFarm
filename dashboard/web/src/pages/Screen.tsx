@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, phoneName, usePoll, type PhonesData } from "../api";
+import { api, phoneName, usePoll, type Phone, type PhonesData } from "../api";
 import { navigate } from "../App";
+import StreamCanvas, { useTabVisible, type StreamHandle } from "../components/StreamCanvas";
+import type { PlayerState } from "../stream/player";
+import { keyMsg, pasteMsg, syncMsg, textMsg, wakeMsg, type SkipReason, type StreamEvent } from "../stream/protocol";
+import { skipReasonText, syncSummary } from "../stream/sync";
 import {
   Battery,
   Dot,
@@ -29,8 +33,8 @@ const SIDE_KEYS: { key: string; label: string }[] = [
   { key: "wake", label: "Wake" },
 ];
 
-/** Live view: a screenshot loop. Click to tap, drag to swipe, type to send text. */
-function LiveScreen({ serial }: { serial: string }) {
+/** The fallback view: a screenshot loop. Click to tap, drag to swipe, type to send text. */
+function ShotScreen({ serial }: { serial: string }) {
   const toast = useToast();
   const [speed, setSpeed] = useState(900);
   const [paused, setPaused] = useState(false);
@@ -282,6 +286,245 @@ function LiveScreen({ serial }: { serial: string }) {
   );
 }
 
+
+// Android key codes for the buttons beside the screen.
+const KEYCODE: Record<string, number> = { back: 4, home: 3, recents: 187, power: 26, volume_up: 24, volume_down: 25 };
+const TICKS_KEY = "pf-sync-unticked";
+
+/** Phones the person has unticked, kept for this browser tab. New phones start ticked. */
+function readUnticked(): Set<string> {
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(TICKS_KEY) ?? "[]");
+    return new Set(Array.isArray(raw) ? raw.filter((x) => typeof x === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+function saveUnticked(s: Set<string>) {
+  try {
+    sessionStorage.setItem(TICKS_KEY, JSON.stringify([...s]));
+  } catch {
+    /* storage can be unavailable; the ticks then last until the page closes */
+  }
+}
+
+function StripTile({ phone, ticked, onTick, skip, live }: { phone: Phone; ticked: boolean; onTick: (v: boolean) => void; skip?: string; live: boolean }) {
+  const thumb = `/api/phones/${encodeURIComponent(phone.serial)}/thumb.jpg?max_age=25`;
+  return (
+    <div className="flex flex-col items-center">
+      <div className={`relative w-full max-w-[5.5rem] rounded-xl border-[3px] bg-ink p-1 ${ticked && live ? "border-cobalt" : "border-ink"}`}>
+        <div className="relative aspect-[9/19.5] overflow-hidden rounded-lg bg-[#26354b]">
+          <button className="block size-full" onClick={() => navigate(`/screen/${encodeURIComponent(phone.serial)}`)} title={`Open ${phoneName(phone)}'s screen`}>
+            {live ? <StreamCanvas serial={phone.serial} profile="wall" quiet fit="cover" restartKey={phone.temp_level} poster={thumb} /> : <img src={thumb} alt="" loading="lazy" className="size-full object-cover" />}
+          </button>
+          {skip && <span className="absolute inset-x-0 bottom-0 bg-hot/90 px-1 py-0.5 text-center text-[0.7rem] leading-tight font-semibold text-white">{skipReasonText(skip)}</span>}
+        </div>
+        <label className="absolute -top-2 -left-2 flex size-6 cursor-pointer items-center justify-center rounded-full border-2 border-line bg-white" title={ticked ? "Included when controlling all phones" : "Left out when controlling all phones"}>
+          <input type="checkbox" className="size-3.5 accent-[var(--color-cobalt)]" checked={ticked} onChange={(e) => onTick(e.target.checked)} aria-label={`Control ${phoneName(phone)} too`} />
+        </label>
+      </div>
+      <div className="mt-1.5 max-w-full overflow-hidden">
+        <Tape phone={phone} size="sm" />
+      </div>
+    </div>
+  );
+}
+
+/** Live view: video from the phone over a WebSocket, input straight back. */
+function FocusView({ serial, phones, current }: { serial: string; phones: Phone[]; current: Phone }) {
+  const player = useRef<StreamHandle | null>(null);
+  const everLive = useRef(false);
+  const visible = useTabVisible();
+  const [fallback, setFallback] = useState("");
+  const [shape, setShape] = useState<{ w: number; h: number } | null>(null);
+  const [stats, setStats] = useState<{ fps: number; rttMs: number | null } | null>(null);
+  const [text, setText] = useState("");
+
+  // Sync control: off on every visit. The ticks outlast the visit (per tab); the switch does not.
+  const [syncOn, setSyncOn] = useState(false);
+  const [unticked, setUnticked] = useState<Set<string>>(readUnticked);
+  const [report, setReport] = useState<{ active: string[]; skipped: SkipReason[] } | null>(null);
+  const others = phones.filter((p) => p.state === "device" && p.serial !== serial);
+  const ticked = others.filter((p) => !unticked.has(p.serial)).map((p) => p.serial);
+  const wanted = useRef<string[]>([]);
+  wanted.current = syncOn ? ticked : [];
+  const told = useRef(false); // has the server been given a list this connection
+
+  useEffect(() => {
+    if (!syncOn && !told.current) return;
+    told.current = syncOn;
+    player.current?.send(syncMsg(syncOn ? ticked : []));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [syncOn, ticked.join(",")]);
+
+  const onEvent = (e: StreamEvent) => {
+    if (e.t === "hello") {
+      // A new connection has forgotten the list: say it again.
+      setReport(null);
+      told.current = wanted.current.length > 0;
+      if (wanted.current.length) player.current?.send(syncMsg(wanted.current));
+    } else if (e.t === "sync") setReport({ active: e.active, skipped: e.skipped });
+  };
+  const onState = (s: PlayerState, detail?: string) => {
+    if (s === "live") everLive.current = true;
+    if (s === "unsupported" || (s === "closed" && !everLive.current)) setFallback(detail ?? "");
+  };
+  const tick = (key: string, v: boolean) =>
+    setUnticked((cur) => {
+      const n = new Set(cur);
+      if (v) n.delete(key);
+      else n.add(key);
+      saveUnticked(n);
+      return n;
+    });
+  const press = (code: number) => {
+    player.current?.send(keyMsg("down", code));
+    player.current?.send(keyMsg("up", code));
+  };
+
+  if (fallback)
+    return (
+      <div>
+        <p className="mb-5 flex flex-wrap items-center gap-3 rounded-md border border-line bg-panel px-3 py-2 text-muted">
+          <span className="max-w-[70ch]">Live video isn't available: {fallback} Showing screenshots instead.</span>
+          <button
+            className="btn small"
+            onClick={() => {
+              everLive.current = false;
+              setFallback("");
+            }}
+          >
+            Try live video again
+          </button>
+        </p>
+        <ShotScreen serial={serial} />
+      </div>
+    );
+
+  const landscape = shape ? shape.w > shape.h : false;
+  const skippedBy = new Map((report?.skipped ?? []).map((k) => [k.serial, k.reason]));
+  return (
+    <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
+      <div className={`mx-auto w-full shrink-0 ${landscape ? "max-w-[44rem]" : "max-w-[24rem]"}`}>
+        <div className="rounded-[2rem] border-[4px] border-ink bg-ink p-2.5 shadow-xl">
+          <div className="relative overflow-hidden rounded-[1.4rem] bg-[#26354b]" style={{ aspectRatio: shape ? `${shape.w} / ${shape.h}` : "9 / 19.5" }}>
+            <StreamCanvas
+              serial={serial}
+              profile="focus"
+              interactive
+              restartKey={current.temp_level}
+              playerRef={player}
+              onEvent={onEvent}
+              onState={onState}
+              onStats={setStats}
+              onShape={(w, h) => setShape((s) => (s && s.w === w && s.h === h ? s : { w, h }))}
+            />
+          </div>
+        </div>
+        <div className="mt-3 grid grid-cols-3 gap-2">
+          {[
+            ["back", "Back"],
+            ["home", "Home"],
+            ["recents", "Recent apps"],
+          ].map(([k, label]) => (
+            <button key={k} className="btn" onClick={() => press(KEYCODE[k])}>
+              {label}
+            </button>
+          ))}
+        </div>
+        {stats && (
+          <p className="mt-2 text-center text-[0.85rem] text-muted">
+            {stats.fps} frames a second
+            {stats.rttMs != null && <> · link delay {stats.rttMs} ms</>}
+          </p>
+        )}
+      </div>
+
+      <div className="grid flex-1 gap-5">
+        <div className="rounded-lg border border-line bg-panel p-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="font-semibold">Control all phones</h2>
+              <p className="max-w-[52ch] text-[0.9rem] text-muted">Everything you do on this screen is repeated on the ticked phones. A phone that is turned sideways skips taps and swipes.</p>
+            </div>
+            <button
+              role="switch"
+              aria-checked={syncOn}
+              className={`btn ${syncOn ? "primary" : ""}`}
+              onClick={() => {
+                setReport(null);
+                setSyncOn((v) => !v);
+              }}
+            >
+              {syncOn ? "On" : "Off"}
+            </button>
+          </div>
+          {syncOn && (
+            <p role="status" className="mt-3 rounded-md border border-cobalt/30 bg-cobalt/10 px-3 py-2 font-medium">
+              {report ? syncSummary(ticked.length, report.skipped.length) : "Starting sync…"}
+            </p>
+          )}
+          {others.length ? (
+            <div className="mt-4 grid grid-cols-4 gap-x-3 gap-y-4 sm:grid-cols-5">
+              {others.map((p) => (
+                <StripTile key={p.serial} phone={p} ticked={!unticked.has(p.serial)} onTick={(v) => tick(p.serial, v)} skip={syncOn ? skippedBy.get(p.serial) : undefined} live={syncOn && visible} />
+              ))}
+            </div>
+          ) : (
+            <p className="mt-3 text-muted">No other phones are ready.</p>
+          )}
+        </div>
+
+        <div className="rounded-lg border border-line bg-panel p-4">
+          <h2 className="mb-2 font-semibold">Type on the phone</h2>
+          <p className="mb-2 max-w-[60ch] text-[0.9rem] text-muted">Click the screen, then type: keys go straight to the phone. Ctrl+V pastes your clipboard. This box is for longer text.</p>
+          <form
+            className="flex gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!text) return;
+              player.current?.send(text.length > 100 ? pasteMsg(text) : textMsg(text));
+              setText("");
+            }}
+          >
+            <input className="field" value={text} onChange={(e) => setText(e.target.value)} placeholder="Tap a text box on the phone first" />
+            <button className="btn primary">Send</button>
+          </form>
+          <div className="mt-2 flex gap-2">
+            <button className="btn small" onClick={() => press(66)}>
+              Enter
+            </button>
+            <button className="btn small" onClick={() => press(67)}>
+              Delete
+            </button>
+          </div>
+        </div>
+        <div className="rounded-lg border border-line bg-panel p-4">
+          <h2 className="mb-2 font-semibold">Buttons</h2>
+          <div className="flex flex-wrap gap-2">
+            {[
+              ["power", "Power"],
+              ["volume_up", "Volume up"],
+              ["volume_down", "Volume down"],
+            ].map(([k, label]) => (
+              <button key={k} className="btn" onClick={() => press(KEYCODE[k])}>
+                {label}
+              </button>
+            ))}
+            <button className="btn" onClick={() => player.current?.send(wakeMsg())}>
+              Wake
+            </button>
+          </div>
+        </div>
+        <p className="max-w-[60ch] text-[0.9rem] text-muted">
+          "Link delay" is the round trip from this page to the dashboard, not the delay from phone to picture. For the lowest delay on a Mac or PC next to the farm, use{" "}
+          <code className="rounded bg-white px-1 text-ink">pf-view</code> (guide section 8).
+        </p>
+      </div>
+    </div>
+  );
+}
+
 export default function ScreenPage({ serial }: { serial: string }) {
   const { data } = usePoll<PhonesData>("/api/phones", 5000);
   const phones = data?.phones ?? [];
@@ -322,7 +565,7 @@ export default function ScreenPage({ serial }: { serial: string }) {
         ))}
       </nav>
       {current?.state === "device" ? (
-        <LiveScreen key={serial} serial={serial} />
+        <FocusView key={serial} serial={serial} phones={phones} current={current} />
       ) : (
         <p className="rounded-lg border border-dashed border-line bg-panel p-6 text-muted">
           {data && !ready.length
