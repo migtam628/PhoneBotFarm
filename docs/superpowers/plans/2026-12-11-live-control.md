@@ -1,0 +1,281 @@
+# Live Control Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Put a scrcpy-speed live view and control of all 10 phones, plus the hub smart plug, into the PhoneBotFarm dashboard.
+
+**Architecture:** The dashboard runs scrcpy's server jar on a phone through `adb`, reads its H.264 packets over an adb-forwarded socket, and relays them over a cookie-authenticated WebSocket to the browser. The browser decodes with WebCodecs onto a canvas and sends input back as JSON, which the server turns into scrcpy control messages. A pure protocol module is shared by the session manager and tested against an independent fake phone written from the scrcpy source.
+
+**Tech Stack:** FastAPI/Starlette WebSockets and asyncio subprocesses (server), React 19 / Vite 8 / Tailwind 4 / TypeScript with WebCodecs (web), pytest with a fake `adb` and a fake scrcpy server, `node --test` for web logic, Playwright on the system Chrome in CI only.
+
+**Spec:** `docs/superpowers/specs/2026-12-11-live-control-design.md` (read it first; this plan only records the decisions it leaves open).
+
+**scrcpy source of truth:** tag v5.0.1. A shallow clone is at `/tmp/ref/scrcpy-src` (re-clone with `git clone --depth 1 --branch v5.0.1 https://github.com/Genymobile/scrcpy` if it is gone). Files that define the wire format: `server/src/main/java/com/genymobile/scrcpy/{DesktopConnection,device/Streamer,control/ControlMessage,control/ControlMessageReader,Options}.java`.
+
+## Global Constraints
+
+- scrcpy is pinned to **v5.0.1**. The jar is `https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-server-v5.0.1`, 733930 bytes, SHA-256 `764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536`. A version mismatch is a plain error, never a silent fallback.
+- Wire format: a 4-byte codec id (h264 = `0x68323634`), then 12-byte packets. Packet flags: session `1<<63`, config `1<<62`, key frame `1<<61`. The session packet carries width and height. Scroll values use the range -16 to 16.
+- WebCodecs only, which needs a secure context (https or localhost). No fallback decoder: plain `http://` gets a clear message that points to `pf-view`.
+- Browser-to-server input is JSON. Profiles: `wall` is small, about 10 fps, about 0.7 Mbit/s, view-only; `focus` is large, up to 60 fps, about 8 Mbit/s, with control. The two never share a stream.
+- Streams run only while someone watches: start on the first viewer, stop 5 seconds after the last. A wall stream does not start on a phone at or above `temp_warn`.
+- The WebSocket checks the same `pf_session` cookie as the API and rejects a wrong Origin.
+- The dashboard never kills or restarts the shared adb server for streaming.
+- Out of scope: audio, camera, recording, a native window, input to many phones at once, per-port hub power, the PDF guides and equipment sheet.
+- Same behavior on Ubuntu, macOS and Windows. `.ps1` files stay ASCII. Do not run prettier on `App.tsx`, `Host.tsx` or `Login.tsx`. Rebuild and commit `dashboard/web/dist` whenever web source changes.
+- Never execute the downloaded jar locally. Never `rm` a path built from an unguarded shell variable.
+- Commits keep the repo default author (`Claude <noreply@anthropic.com>`; do not pass `-c user.name`) and end with these two lines:
+  `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>` and `Claude-Session: https://claude.ai/code/session_012A9SoSokiPoRzXPiCGr5Jr`.
+  The PR body ends with `🤖 Generated with [Claude Code](https://claude.com/claude-code)` and the session link `https://claude.ai/code/session_012A9SoSokiPoRzXPiCGr5Jr`. Open the PR; leave merging to Miguel.
+
+## Review Focus
+
+Failure modes the spec implies but a straight reading of it would not test. Each has a test in the owning task.
+
+1. **A stalled browser tab** (backgrounded, slow link) must not stall the other viewers or grow server memory. Expected: its queue is bounded, it skips to the next key frame, others are unaffected. (Task 3)
+2. **The phone rotates mid-stream.** A second session packet with new dimensions arrives; input must scale to the new size and the canvas must resize. (Tasks 3, 5)
+3. **A tab closes with a finger held down.** The phone must not be left with a stuck touch; the server sends the matching `up`. (Task 3)
+4. **Two tabs on one phone.** Their fingers must not share pointer ids. (Task 3)
+5. **Opening the wall starts all 10 phones at once.** Concurrent starts are capped at 3 so the host and adb are not swamped. (Task 3)
+
+---
+
+## File Structure
+
+| File | Responsibility |
+|---|---|
+| `dashboard/server/app/services/scrcpy_proto.py` (new) | Pure bytes in/out: packet parser, control-message encoders, pinned constants. No I/O. |
+| `dashboard/server/app/services/stream.py` (new) | Session manager: start/stop the phone-side server, fan-out, GOP cache, input translation, recovery. |
+| `dashboard/server/app/routes/stream.py` (new) | WebSocket `/api/stream/{serial}` and `GET /api/stream/status`. |
+| `dashboard/server/app/config.py`, `app/main.py` (modify) | `Settings.scrcpy_jar`, router wiring, shutdown of sessions. |
+| `dashboard/server/tests/fake_scrcpy.py`, `fixtures/clip.h264` (new) | Fake phone-side server written from the v5.0.1 source; a 30-frame Annex B clip. |
+| `dashboard/server/tests/fake_adb.py`, `conftest.py` (modify) | `push`, `forward`, `sha256sum`, long-running `app_process`; a `scrcpy` helper fixture. |
+| `dashboard/server/tests/test_scrcpy_proto.py`, `test_fake_scrcpy.py`, `test_stream.py` (new) | Server tests. |
+| `dashboard/server/tests/e2e_chrome.py` (new) | Real-Chrome check for CI (not collected by pytest). |
+| `dashboard/web/src/stream/{annexb,protocol,keymap,touch,player}.ts` (new) | Browser logic; all but `player.ts` are pure and unit-tested. |
+| `dashboard/web/src/components/StreamCanvas.tsx`, `HubPlug.tsx`, `src/hubPlug.ts` (new) | Canvas component; plug header and banner. |
+| `dashboard/web/src/pages/Screen.tsx`, `Phones.tsx` (modify) | Focus view; live wall. |
+| `dashboard/web/tests/{annexb,protocol,keymap,touch,hubPlug}.test.ts` (new) | Web unit tests. |
+| `install.sh`, `install-mac.sh`, `install.ps1`, `.github/workflows/checks.yml`, `README.md`, `docs/production-checklist.md` (modify) | Jar fetch and verify, `tailscale serve`, CI steps, docs. |
+
+Run server tests from `dashboard/server` with the interpreter that has `requirements.txt` installed (locally `/tmp/dashvenv/bin/python -m pytest ...`).
+
+---
+
+### Task 1: Protocol module
+
+**Files:**
+- Create: `dashboard/server/app/services/scrcpy_proto.py`
+- Test: `dashboard/server/tests/test_scrcpy_proto.py`
+
+**Interfaces:**
+- Produces (all big-endian, all in `scrcpy_proto`):
+  - `VERSION = "5.0.1"`, `JAR_SHA256 = "764eb6f7..."` (full hash from Global Constraints), `CODEC_H264 = 0x68323634`
+  - `class Packet(NamedTuple): kind: str  # "session"|"config"|"key"|"delta"`, `pts_us: int`, `data: bytes`, `width: int = 0`, `height: int = 0`
+  - `class PacketParser`: `feed(self, chunk: bytes) -> list[Packet]`, buffers partial packets; `session` packets fill `width`/`height`
+  - `touch(action: int, pointer_id: int, x: int, y: int, w: int, h: int, pressure: float, buttons: int = 0) -> bytes` (32 bytes; action 0 down, 1 up, 2 move; pressure 0..1 stored as u16, `1.0` = `0xffff`)
+  - `scroll(x: int, y: int, w: int, h: int, dx: float, dy: float, buttons: int = 0) -> bytes` (21 bytes; each value clamped to ±16, stored as `round(v/16*32768)` clamped to i16)
+  - `keycode(action: int, code: int, repeat: int = 0, meta: int = 0) -> bytes` (14 bytes)
+  - `text(s: str) -> bytes` (type 1, u32 length, UTF-8; raises `ValueError` over 300 bytes), `set_clipboard(seq: int, s: str, paste: bool) -> bytes` (type 9), `back_or_screen_on(action: int) -> bytes` (type 4, 2 bytes), `reset_video() -> bytes` (`b"\x11"`)
+
+- [ ] **Step 1: Write the failing tests** in `test_scrcpy_proto.py`. Hand-build expected bytes from the layouts in `ControlMessageReader.java`; do not call the encoder to build them.
+
+```python
+def test_touch_layout():
+    b = touch(0, 3, 540, 1200, 1080, 2400, 1.0)
+    assert len(b) == 32 and b[0] == 2 and b[1] == 0
+    assert b[2:10] == (3).to_bytes(8, "big") and b[10:14] == (540).to_bytes(4, "big")
+    assert b[22:24] == b"\xff\xff"                       # pressure 1.0
+def test_touch_up_pressure_zero(): assert touch(1, 0, 1, 1, 10, 10, 0.0)[22:24] == b"\0\0"
+def test_scroll_range():            # dy=1.0 -> 2048, -16 -> -32768, 20 clamps to 32767
+def test_keycode_layout():  assert keycode(0, 4) == bytes([0, 0]) + ...   # type, action, keycode, repeat, meta
+def test_text_limit():      with pytest.raises(ValueError): text("a" * 301)
+def test_parser_session_config_key_delta():   # session 1080x2400, then config, key, delta packets built by hand
+def test_parser_split_reads():                # same bytes fed one byte at a time give the same packets
+def test_parser_pts_is_low_61_bits():         # flags never leak into pts_us
+```
+
+- [ ] **Step 2: Run to confirm failure** — `python -m pytest tests/test_scrcpy_proto.py -v` → FAIL (`ModuleNotFoundError`).
+- [ ] **Step 3: Implement the module** as specified above. The parser reads a 12-byte header; if bit 63 is set it is a session packet (u32 flags, u32 width, u32 height) and carries no payload, otherwise u64 `ptsAndFlags` plus u32 size and then `size` bytes. Config beats key if both bits were ever set.
+- [ ] **Step 4: Run to confirm pass** — same command → all PASS.
+- [ ] **Step 5: Commit** — `git add` both files; message `Live control: scrcpy v5.0.1 wire protocol`.
+
+---
+
+### Task 2: Fake phone
+
+**Files:**
+- Create: `dashboard/server/tests/fake_scrcpy.py`, `dashboard/server/tests/fixtures/clip.h264`, `dashboard/server/tests/test_fake_scrcpy.py`
+- Modify: `dashboard/server/tests/fake_adb.py`, `dashboard/server/tests/conftest.py`
+
+**Interfaces:**
+- Consumes: `scrcpy_proto.PacketParser`, `CODEC_H264` (only in `test_fake_scrcpy.py`; the fake itself imports nothing from `app`, so it is an independent oracle).
+- Produces:
+  - Fixture `clip.h264`: 144x256 baseline Annex B, 30 frames, key frame every 10, no B-frames, SPS/PPS repeated. Generate once and commit: `ffmpeg -f lavfi -i testsrc2=size=144x256:rate=30 -frames:v 30 -c:v libx264 -profile:v baseline -level 3.0 -x264-params keyint=10:min-keyint=10:scenecut=0:bframes=0:repeat-headers=1 -f h264 clip.h264`.
+  - `fake_adb.py` new commands (all logged to `$FAKE/log` like existing ones): `-s S push LOCAL REMOTE` (marks `$FAKE/pushed/S`), `-s S shell sha256sum PATH` (prints the pinned hash plus path if pushed, else `No such file or directory`, exit 1), `-s S forward tcp:0 localabstract:NAME` (picks a free port, writes it to `$FAKE/scrcpy/S.port`, prints it), `-s S forward --remove tcp:PORT`, and `-s S shell CLASSPATH=... app_process / com.genymobile.scrcpy.Server VERSION k=v ...` which calls `fake_scrcpy.serve(serial, version, options)` and blocks.
+  - `fake_scrcpy.serve(serial: str, version: str, options: dict[str, str]) -> int`: if `version != "5.0.1"` print the same style of error scrcpy prints and return 1; else listen on the port in `$FAKE/scrcpy/S.port`; on the first connection send the dummy byte, a 64-byte null-padded device name `fake-S`, the codec id; then, per `max_fps` option (overridable with env `FAKE_SCRCPY_FPS`), send a session packet, a config packet (SPS+PPS from the clip) and the clip's access units in a loop with correct key/delta flags. When `control=true`, accept a second connection, decode its messages with its own reader (written from `ControlMessageReader.java`) and append one JSON object per message to `$FAKE/scrcpy/S.control.jsonl`, e.g. `{"type":"touch","action":0,"pointer":3,"x":540,"y":1200,"w":1080,"h":2400,"pressure":65535}`. Exits when the video socket closes. Files `$FAKE/scrcpy/S.rotate` (touch it to make the fake send a second session packet 2400x1080) and `$FAKE/unplugged/S` (exit as a dead phone) are the test hooks.
+  - conftest: a `scrcpy` fixture object with `control(serial) -> list[dict]`, `rotate(serial)`, and `clear()`; and a stub jar written to the temp state folder so `settings().scrcpy_jar` exists.
+
+- [ ] **Step 1: Write the failing test** `test_fake_scrcpy.py::test_fake_streams_clip_and_records_touch`: start the fake through `fake_adb.py` (`forward`, then `app_process` as a subprocess), connect a raw socket to the printed port, read the dummy byte, 64-byte name and codec id, feed the rest to `PacketParser`, assert the first packets are `session` (144x256), `config`, `key`, then `delta`s with keys at every 10th frame; open the control socket, send `proto.touch(0, 3, 72, 128, 144, 256, 1.0)`, assert `control("S")[-1] == {"type":"touch","action":0,"pointer":3,"x":72,"y":128,"w":144,"h":256,"pressure":65535}`. Add `test_fake_rejects_wrong_version` (exit code 1, message names the expected version).
+- [ ] **Step 2: Run to confirm failure** — `python -m pytest tests/test_fake_scrcpy.py -v` → FAIL.
+- [ ] **Step 3: Implement** the fixture, `fake_scrcpy.py`, the `fake_adb.py` commands and the conftest additions as specified. Existing tests must still pass.
+- [ ] **Step 4: Run** — `python -m pytest -q` (whole server suite) → all PASS.
+- [ ] **Step 5: Commit** — `Live control: fake scrcpy phone for tests`.
+
+---
+
+### Task 3: Session manager
+
+**Files:**
+- Create: `dashboard/server/app/services/stream.py`
+- Modify: `dashboard/server/app/config.py` (`Settings.scrcpy_jar -> Path`: `<state folder>/scrcpy-server-5.0.1.jar`, using the state-folder constant `config.py` already defines per OS)
+- Test: `dashboard/server/tests/test_stream.py`
+
+**Interfaces:**
+- Consumes: `scrcpy_proto` (Task 1), `adb.run/check`, `phones.status()/resolve()/temp_level()`, `procs.spawn/end_group`, the fake from Task 2.
+- Produces in `stream`:
+  - `class StreamError(Exception)`: `.reason` one of `"jar-missing" "version" "warm" "offline" "limit" "start-failed" "device-lost"`, `.detail: str`
+  - `PROFILES: dict[str, Profile]` with `Profile(max_size, max_fps, bit_rate, control, iframe_s)` — `wall = Profile(360, 10, 700_000, False, 1)`, `focus = Profile(1280, 60, 8_000_000, True, 2)`; `MAX_SESSIONS = {"wall": 10, "focus": 2}`; `IDLE_STOP_SECONDS = 5.0`; `RECOVER_SECONDS = 120.0`; `MAX_CONCURRENT_STARTS = 3`; `VIEWER_QUEUE = 120`
+  - `async def attach(serial: str, profile: str) -> Viewer` — starts the session if none; raises `StreamError`
+  - `async def detach(viewer: Viewer) -> None`
+  - `class Viewer`: `async next() -> bytes | dict`; `async send(msg: dict) -> None` (focus only; ignored on wall)
+  - `def sessions() -> list[dict]` (`serial, profile, viewers, state, width, height`); `async def shutdown() -> None`
+  - Messages to browsers (the browser wire format, consumed by Tasks 4–6): binary `kind u8 | pts_us u64 BE | data` with kind 0 config, 1 key, 2 delta; binary `3 | width u32 | height u32` for a session packet; dicts `{"t":"hello","name":str,"profile":str}`, `{"t":"status","state":"starting"|"waiting"|"running"}`, `{"t":"closed","reason":str,"detail":str}`, `{"t":"pong","n":int}`.
+  - Browser-to-server `Viewer.send` messages: `{"t":"touch","a":"down"|"move"|"up","id":0-9,"x":0..1,"y":0..1}`, `{"t":"scroll","x","y","dx","dy"}`, `{"t":"key","a":"down"|"up","code":int}`, `{"t":"text","s":str}` (ASCII goes to `text()`; anything else to `set_clipboard(paste=True)`), `{"t":"paste","s":str}`, `{"t":"wake"}`, `{"t":"ping","n":int}`. Fractions are scaled by the latest session packet's size and clamped.
+
+  Note: `wall` opens no control socket and rejects `Viewer.send` other than `ping`; set its `control` to `False`. Late joiners are served from a cache of the config packet plus every frame since the latest key frame (no `reset_video`); the short key-frame interval is passed as `video_codec_options=i-frame-interval=<iframe_s>`.
+
+**Start sequence** (`_start`, under a global `asyncio.Semaphore(MAX_CONCURRENT_STARTS)`): jar missing → `jar-missing`; `adb shell sha256sum` the phone copy and `push` only if it differs; `adb forward tcp:0 localabstract:scrcpy_<scid>`; spawn `adb shell CLASSPATH=... app_process / com.genymobile.scrcpy.Server 5.0.1 scid=<8 hex> log_level=info tunnel_forward=true audio=false control=<bool> video_bit_rate=<n> max_size=<n> max_fps=<n> clipboard_autosync=false video_codec_options=...` through `procs.spawn`; connect to the forwarded port retrying 50 times at 100 ms; read dummy byte, 64-byte name, codec id (must equal `CODEC_H264`). Stop: close sockets, `procs.end_group(pid, grace=1.0)`, `adb forward --remove`. If the process's output mentions a version mismatch, raise reason `"version"`.
+
+- [ ] **Step 1: Write the failing tests** in `test_stream.py` (async tests via `asyncio.run` or the existing pattern; use the `lab`, `scrcpy` fixtures):
+  - `test_first_viewer_starts_and_receives_session_config_key`: `v = await attach("SERIAL1","wall")`; first items are `{"t":"hello"}`, session bytes `3|144|256`, config (kind 0), then kind 1 before any kind 2.
+  - `test_fanout_two_viewers_one_phone_server`: two attaches, log shows exactly one `app_process` and one `push`; both receive frames.
+  - `test_late_joiner_gets_config_and_key_first`.
+  - `test_idle_stop_after_last_viewer`: detach both, `monkeypatch IDLE_STOP_SECONDS=0.2`, session list empty after 0.5 s, fake process gone, log has `forward --remove`; a reattach within the delay keeps the same session.
+  - `test_second_session_does_not_repush_jar`.
+  - `test_warm_phone_refuses_wall_but_not_focus`: set the fake temp to 41.0 °C → `attach(.., "wall")` raises reason `warm`; `focus` succeeds.
+  - `test_missing_jar_is_plain_error` (reason `jar-missing`) and `test_version_mismatch_is_plain_error` (monkeypatch `scrcpy_proto.VERSION`/the arg to `"5.0.0"`; reason `version`).
+  - `test_limits`: 11th wall attach on distinct fake phones → `limit`; 3rd focus → `limit`.
+  - `test_unplug_replug_recovers_viewer`: touch `unplugged/S`; viewer gets `{"t":"status","state":"waiting"}`; remove the file; within 10 s the viewer gets a new session packet and frames; `RECOVER_SECONDS=0.5` variant ends with `closed` reason `device-lost`.
+  - `test_focus_input_bytes`: send touch down at (0.5, 0.5), move, up; `scrcpy.control("S")` shows touch actions 0,2,1 at (540,1200) of 1080x2400 style dims from the clip (72,128 of 144x256), pressure 65535 then 0; scroll, key, wake decode correctly; `text "é"` and `paste "ñandú"` both arrive as `set_clipboard` with paste true; `text "abc"` arrives as `text`; `wall` ignores touch.
+  - **Review Focus 1** `test_stalled_viewer_does_not_stall_others`: `FAKE_SCRCPY_FPS=500`; viewer A never calls `next()`; viewer B reads 200 frames at full speed without gaps; A's queue length ≤ `VIEWER_QUEUE`; draining A yields a key frame (or session packet) before any delta.
+  - **Review Focus 2** `test_rotation_changes_input_scale`: `scrcpy.rotate("S")`; after the new session packet (`3|256|144`) a touch at (0.5, 0.5) is recorded as `x=128,y=72,w=256,h=144`.
+  - **Review Focus 3** `test_detach_with_finger_down_sends_up`: touch down then `detach` without `up`; control log ends with an `up` action for that pointer.
+  - **Review Focus 4** `test_two_viewers_use_different_pointer_ids`: both send `down id 0`; recorded pointer ids differ; each viewer's `up` releases its own.
+  - **Review Focus 5** `test_start_storm_is_capped`: spy on the start step; ten simultaneous wall attaches never run more than 3 starts at once.
+- [ ] **Step 2: Run to confirm failure** — `python -m pytest tests/test_stream.py -v` → FAIL (`ModuleNotFoundError: app.services.stream`).
+- [ ] **Step 3: Implement `stream.py` and `Settings.scrcpy_jar`.** Per-viewer queue is bounded by `VIEWER_QUEUE`; on overflow clear it, set a flag, and skip deltas until the next key or session packet. Pointer slots are allocated per session from the first free of 0–9 for each `(viewer, id)` pair. Recovery loop: on process exit or socket close while viewers remain, send `status waiting`, poll `adb devices` every 2 s up to `RECOVER_SECONDS`, restart, resend the session packet; a `StreamError` of reason `version` or `jar-missing` is never retried. `shutdown()` stops every session.
+- [ ] **Step 4: Run** — `python -m pytest tests/test_stream.py tests/test_scrcpy_proto.py tests/test_fake_scrcpy.py -v` → all PASS, then `python -m pytest -q` for the full suite.
+- [ ] **Step 5: Commit** — `Live control: stream session manager`.
+
+---
+
+### Task 4: WebSocket route, auth, wiring
+
+**Files:**
+- Create: `dashboard/server/app/routes/stream.py`
+- Modify: `dashboard/server/app/main.py` (include the routers; call `stream.shutdown()` in the lifespan teardown)
+- Test: `dashboard/server/tests/test_stream.py` (add)
+
+**Interfaces:**
+- Consumes: `stream.attach/detach/Viewer`, `StreamError`, `auth.token_valid`, `auth.COOKIE`, `phones.resolve`.
+- Produces: `routes.stream.router` (HTTP, mounted with `Depends(auth.require_auth)` like the others) with `GET /api/stream/status -> {"version": "5.0.1", "jar": bool, "sessions": [...]}`; and `routes.stream.ws_router` (mounted without the dependency, because `require_auth` takes a `Request`) with `WS /api/stream/{ident}?profile=wall|focus`. Close codes: 4401 not signed in, 4403 bad Origin, 4404 unknown phone, 4429 limit; other `StreamError`s are sent as the `closed` JSON event, then a normal close. Origin rule: the Origin's `netloc` must equal the `Host` header (or `X-Forwarded-Host` when present); a missing Origin is rejected.
+
+- [ ] **Step 1: Write the failing tests** with `client.websocket_connect(url, headers={"origin": "http://testserver"})`:
+  - `test_ws_requires_login` (anon fixture → close 4401), `test_ws_wrong_origin_rejected` (4403, signed-in client, `origin: http://evil.example`), `test_ws_missing_origin_rejected`, `test_ws_unknown_phone_4404`.
+  - `test_ws_streams_binary_and_json`: receive `hello` text, a binary session frame, then key frame bytes; send a `ping` and get `pong` with the same `n`; send a touch and see it in `scrcpy.control`.
+  - `test_ws_closes_session_on_disconnect` (idle stop runs after the socket closes).
+  - `test_status_endpoint_needs_login_and_lists_sessions`.
+  - `test_csp_allows_same_origin_websocket`: assert the response header's `connect-src` still contains `'self'` (Chrome is verified by Task 8; widen to `ws: wss:` only if Task 8 shows it blocked).
+- [ ] **Step 2: Run to confirm failure** — `python -m pytest tests/test_stream.py -k "ws or status or csp" -v` → FAIL.
+- [ ] **Step 3: Implement the routes and wiring.** One receiver task and one sender task per socket; either ending cancels the other and calls `detach`.
+- [ ] **Step 4: Run** — full suite `python -m pytest -q` and `python -m pyflakes app tests` → clean.
+- [ ] **Step 5: Commit** — `Live control: authenticated stream WebSocket`.
+
+---
+
+### Task 5: Browser protocol layer
+
+**Files:**
+- Create: `dashboard/web/src/stream/{annexb,protocol,keymap,touch}.ts`, `dashboard/web/src/hubPlug.ts`
+- Test: `dashboard/web/tests/{annexb,protocol,keymap,touch,hubPlug}.test.ts`
+- Modify: `dashboard/web/package.json` (`"test": "node --test --experimental-strip-types tests/*.test.ts"`)
+
+**Interfaces:**
+- Produces (pure functions; import the way `tests/screenMath.test.ts` does):
+  - `annexb.ts`: `splitNalus(data: Uint8Array): Uint8Array[]` (handles 3- and 4-byte start codes); `codecFromSps(sps: Uint8Array): string` (`"avc1.42c01e"` from SPS bytes 1–3, where `sps[0]` is the NAL header); `withConfig(config: Uint8Array, key: Uint8Array): Uint8Array` (config prepended to a key frame)
+  - `protocol.ts`: `parseFrame(buf: ArrayBuffer): {kind:"session",width,height} | {kind:"config"|"key"|"delta", ptsUs: number, data: Uint8Array}` (format from Task 3); `touchMsg(a, id, x, y)`, `scrollMsg`, `keyMsg`, `textMsg`, `pasteMsg`, `pingMsg(n)` returning the JSON strings Task 3 expects
+  - `touch.ts`: `class PointerSlots { slot(browserId: number): number | null; release(browserId: number): void }` (0–9, null when all ten are down); `pictureFraction(clientX, clientY, canvasRect, videoW, videoH): {x:number,y:number}|null` built on `screenMath.containedRect/toFraction` (null outside the picture)
+  - `keymap.ts`: `androidKey(e: {code: string; key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean}): number | null` — Enter 66, Backspace 67, Tab 61, Escape 4 (back), arrows 19–22, Home 3 via `Home`, Delete 112, Space 62, `PageUp` 92, `PageDown` 93; printable single characters return `null` (they travel as text); anything with ctrl/meta/alt returns `null`, so Ctrl+R, F5 and F12 stay with the browser
+  - `hubPlug.ts`: `bannerFor(offline: number, plugConfigured: boolean): string | null` — null under 3 offline; with a plug, a message that suggests the power cycle; without one, a message that points to Settings
+
+- [ ] **Step 1: Write the failing tests.** Include: `splitNalus` on a mixed 3/4-byte stream; `codecFromSps` on the SPS taken from `server/tests/fixtures/clip.h264` equals `avc1.42c01e` or whatever `ffprobe` reports for it (check once, hard-code); `parseFrame` on hand-built buffers for all four kinds; `PointerSlots` hands out 0..9 then `null`, reuses a released slot; `pictureFraction` returns centre `{0.5,0.5}` for the middle of a letterboxed canvas and `null` in the bars; **rotation** `pictureFraction` with swapped video dimensions maps the same click differently; `androidKey` table above, `Ctrl+R` → null, `Ctrl+V` → null; `bannerFor(2,true) === null`, `bannerFor(3,true)` mentions power, `bannerFor(3,false)` mentions Settings.
+- [ ] **Step 2: Run to confirm failure** — `cd dashboard/web && npm test` → FAIL.
+- [ ] **Step 3: Implement the five modules** to the signatures above.
+- [ ] **Step 4: Run** — `npm test` → all PASS (new and existing).
+- [ ] **Step 5: Commit** — `Live control: browser stream protocol, input mapping`.
+
+---
+
+### Task 6: Browser player, focus view, wall, plug header
+
+**Files:**
+- Create: `dashboard/web/src/stream/player.ts`, `dashboard/web/src/components/StreamCanvas.tsx`, `dashboard/web/src/components/HubPlug.tsx`
+- Modify: `dashboard/web/src/pages/Screen.tsx`, `dashboard/web/src/pages/Phones.tsx`, `dashboard/web/src/api.ts` (types only if needed), rebuilt `dashboard/web/dist/`
+
+**Interfaces:**
+- Consumes: Task 5 modules, `api()`, `usePoll`, `navigate`, `PowerStatus` (existing in `api.ts`), the existing `/api/power*` routes.
+- Produces:
+  - `player.ts`: `class StreamPlayer(opts: {url: string; canvas: HTMLCanvasElement; onState(s: "connecting"|"live"|"waiting"|"closed"|"unsupported", detail?: string): void; onStats(s: {fps: number; rttMs: number | null}): void})` with `start()`, `stop()`, `send(msg: string)`. `unsupported` when `window.isSecureContext` is false or `VideoDecoder` is missing (the message names `pf-view`). Decoder: `optimizeForLatency: true`, Annex B (no `description`), wait for a key frame, drop incoming deltas whenever `decodeQueueSize > 3` until the next key frame, paint only the newest `VideoFrame` with `requestAnimationFrame`, resize the canvas on every session packet. Reconnect with backoff 0.5 s doubling to 5 s unless the close code is 4401/4403/4404 or the reason is `warm`/`jar-missing`/`version`. A ping every 2 s feeds `rttMs`.
+  - `StreamCanvas({serial, profile, interactive})`: wraps the player; on `interactive` it maps pointer events (with `setPointerCapture`), wheel, keydown/up (via `androidKey`; printable keys as `text`) and `Ctrl+V` (reads the clipboard and sends `paste`) to messages. Shows the `unsupported` / `warm` / `waiting` states as plain text.
+  - `Screen.tsx`: the focus view uses `StreamCanvas profile="focus" interactive`, shows `fps` and `rttMs` labeled "link delay" (not latency), keeps the Back/Home/Recents, power, volume, wake controls (wired to key messages), and falls back to the existing screenshot loop when the player reports `unsupported` or the first connect fails.
+  - `Phones.tsx`: each `PhoneTile` shows `StreamCanvas profile="wall"` in place of `thumb.jpg` (keep the thumb as the fallback image while connecting or when unsupported); a click still navigates to `/screen/<serial>`; a Pause/Resume button for the whole wall; wall streams detach when `document.visibilityState` is hidden.
+  - `HubPlug.tsx` in the Phones page header: state, watts, a "Power cycle hub" button that asks for confirmation then `POST /api/power/cycle {seconds: 10}`; `bannerFor(offlineCount, configured)` above the wall; with no plug it says where to add one and links to `/settings`.
+
+- [ ] **Step 1: Write the failing test.** There is no component test harness (Task 8's Chrome script covers the pages), so unit-test the one pure piece: `tests/player.test.ts::test_unsupported_when_insecure` for `streamSupport(env: {isSecureContext: boolean; hasVideoDecoder: boolean}): {ok: boolean; message: string}`, exported from `player.ts`; the message mentions `pf-view` when `ok` is false. Run `npm test` → FAIL.
+- [ ] **Step 2: Implement `streamSupport`**, then `player.ts`, `StreamCanvas.tsx`, `HubPlug.tsx` and the page changes. Use the `frontend-design` skill's restraint: no new visual language, match the existing Tailwind tokens and tile geometry.
+- [ ] **Step 3: Run** — `cd dashboard/web && npm test && npm run build && npx tsc --noEmit` → all pass; the page behavior is checked in Task 8.
+- [ ] **Step 4: Commit** the source together with the rebuilt `dist/` — `Live control: player, wall, focus view, hub plug header`.
+
+---
+
+### Task 7: Installers, HTTPS, CI install checks, docs
+
+**Files:**
+- Modify: `install.sh`, `install-mac.sh`, `install.ps1`, `.github/workflows/checks.yml`, `README.md`, `docs/production-checklist.md`
+- Test: `dashboard/server/tests/test_stream.py` (add)
+
+**Interfaces:**
+- Consumes: the pinned URL, size and SHA-256 from Global Constraints; each installer's existing state-folder variable (`STATE_DIR` / `$StateDir`); `Settings.scrcpy_jar` (Task 3) for the file name `scrcpy-server-5.0.1.jar`.
+- Produces: a new `step_scrcpy` (shell) / `Install-ScrcpyStep` (PowerShell) in each installer, run after the Maestro step; a `tailscale serve --bg <DASH_PORT>` call inside each installer's existing Tailscale step that runs only when `tailscale status` succeeds, with a printed note about enabling HTTPS certificates in the admin console.
+
+- [ ] **Step 1: Write the failing test** `test_installers_pin_the_same_jar`: reads the three installers from the repo root and asserts each contains `scrcpy_proto.VERSION`, `scrcpy_proto.JAR_SHA256` and the download URL.
+- [ ] **Step 2: Run to confirm failure** — `python -m pytest tests/test_stream.py::test_installers_pin_the_same_jar -v` → FAIL.
+- [ ] **Step 3: Implement the steps.** Download to a temp name, verify with `sha256sum` / `shasum -a 256` / `Get-FileHash`, then move into place; skip when the file already exists with the right hash; a bad hash deletes the temp file and fails the install with a one-line message. Keep `.ps1` ASCII. Add a CI step to each of the three install jobs, next to the "Maestro is installed" step: the jar exists in the state folder and its hash matches. Docs: a live-control section in `README.md` (what it does, HTTPS via Tailscale, one-time admin-console step, `pf-view` for plain http, jar pin and how to upgrade it) and a plug entry plus the "wall tiles pause on warm phones" note in `docs/production-checklist.md`.
+- [ ] **Step 4: Run** — `python -m pytest -q` (the new test passes), and `shellcheck install.sh install-mac.sh` if available. The PowerShell parse and the real installs run in CI (Task 8).
+- [ ] **Step 5: Commit** — `Live control: installers fetch and verify the scrcpy server, serve over HTTPS`.
+
+---
+
+### Task 8: Real-Chrome check, PR, CI
+
+**Files:**
+- Create: `dashboard/server/tests/e2e_chrome.py`
+- Modify: `.github/workflows/checks.yml` (new job `live-control-chrome`, ubuntu-24.04 only)
+
+**Interfaces:**
+- Consumes: everything above. `e2e_chrome.py` builds its own temp lab exactly the way `conftest.py` does (fake adb path in `ADB`, `FAKE`, `PF_DIR`, `STATE`, `CONF`, a stub jar, a password hash), starts `uvicorn app.main:app --port <free>` as a subprocess, drives the system Chrome with Playwright (`channel="chrome"`; `http://127.0.0.1` counts as a secure context so WebCodecs works), and always stops the processes it started.
+
+- [ ] **Step 1: Write the script** with these checks, each printing a one-line PASS/FAIL and exiting non-zero on any failure: sign in; the wall shows 10 canvases; at least 5 canvases have non-blank pixels within 10 s (read with `getImageData`); `GET /api/stream/status` lists wall sessions; click a tile → URL is `/screen/<serial>` and a focus canvas paints; mouse down/move/up on the focus canvas produce matching `touch` records at the expected fractions in `$FAKE/scrcpy/<serial>.control.jsonl`; typing `é` produces a `set_clipboard` with paste; pressing Escape produces the Back key (keycode 4); Ctrl+R is not forwarded; navigating back to the wall and pressing Pause empties `sessions` within 8 s; the header says there is no smart plug configured; the page reports no console errors, including no CSP violation.
+- [ ] **Step 2: Run locally** — `pip install playwright` (no browser download; use `channel="chrome"` against `/usr/bin/google-chrome`), then `python tests/e2e_chrome.py` → PASS. If the CSP blocks the WebSocket, change `connect-src` in `main.py` to `'self' ws: wss:`, rerun `test_csp_allows_same_origin_websocket`, and say so in the PR.
+- [ ] **Step 3: Add the CI job** (checkout, setup-python, install requirements and `playwright`, run the script) and make it a required neighbor of the other jobs in `checks.yml`.
+- [ ] **Step 4: Verify everything** — `python -m pytest -q`, `python -m pyflakes app tests`, `cd dashboard/web && npm test && npm run build` with a clean `git status -- dist`, and the e2e script.
+- [ ] **Step 5: Push the branch, open the PR (do not merge)** — title `Live control: scrcpy-speed view and control in the dashboard`; body: what it does, the one-time Tailscale HTTPS step, that real latency is unmeasured until Miguel runs it on the phones, test results, and the attribution lines. Poll CI until Ubuntu, macOS, Windows, web, shell and the Chrome job are green; fix and push until they are.
+
+---
+
+## Self-review notes
+
+- **Spec coverage:** focus view (T3, T5, T6), wall (T3, T6), idle stop and warm pause (T3), plug header, banner, recovery (T3 recovery test, T5 `bannerFor`, T6 `HubPlug`), auth and Origin (T4), installers and HTTPS (T7), docs (T7), fake phone and Chrome CI (T2, T8), pinned jar and mismatch error (T1, T3, T7), non-ASCII paste (T3, T8), link-delay readout labeled correctly (T6).
+- **Types:** the browser wire format and JSON input messages are defined once in Task 3 and consumed by Tasks 4–6 under the same names; `Packet.kind` uses `session/config/key/delta` throughout.
+- **Plan decisions the spec left open:** GOP-cache late join instead of `reset_video`; `wall` has no control socket; key-frame interval 1 s wall, 2 s focus; limits 10 wall / 2 focus; drop threshold `decodeQueueSize > 3`; jar at `<state folder>/scrcpy-server-5.0.1.jar`; 3 concurrent starts; banner at 3 or more offline phones; recovery window 120 s.
