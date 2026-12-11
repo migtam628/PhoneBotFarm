@@ -248,7 +248,7 @@ npm run build      # rebuild dist/ before you commit
 
 Server tests use a fake `adb` and a fake Maestro (both Python), so they run on Linux, macOS and Windows: `cd dashboard/server && .venv/bin/pip install pytest httpx && .venv/bin/python -m pytest tests`. The web app's tests run with `npm test`.
 
-Every pull request runs the checks in `.github/workflows/checks.yml`: the server tests on Ubuntu, macOS and Windows, the web tests, a check that `dist/` matches the source, `shellcheck` and a PowerShell parse check, and real installs on fresh Ubuntu 24.04, macOS and Windows machines. Each install check installs twice, makes sure the dashboard is running as a boot service and Maestro works, then signs in, saves a setting, uploads an app build and resets the password. Merge only when the checks are green.
+Every pull request runs the checks in `.github/workflows/checks.yml`: the server tests on Ubuntu, macOS and Windows, the web tests, a check that `dist/` matches the source, a real Chrome that opens the live wall, the focus view and sync control against fake phones (`dashboard/server/tests/e2e_chrome.py`), `shellcheck` and a PowerShell parse check, and real installs on fresh Ubuntu 24.04, macOS and Windows machines. Each install check installs twice, makes sure the dashboard is running as a boot service and Maestro works, then signs in, saves a setting, uploads an app build and resets the password. Merge only when the checks are green.
 
 ### Live control
 

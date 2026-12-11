@@ -1,0 +1,408 @@
+#!/usr/bin/env python3
+"""Real-Chrome check of live control: the dashboard runs against the fake phones and Chrome drives it.
+
+Run from dashboard/server with the dashboard's Python (the one that has fastapi, uvicorn and pillow):
+
+    pip install playwright          # no browser download: it uses the system Google Chrome
+    python tests/e2e_chrome.py [--shots DIR]
+
+It builds its own throwaway lab the way conftest.py does (fake adb, a stand-in scrcpy jar, a password,
+four cool phones), starts `uvicorn app.main:app` on a free port, signs in with Chrome and checks the wall,
+the focus view and sync control against what the fake phones recorded. Every check prints one PASS or
+FAIL line; the exit code is 1 if any failed. http://127.0.0.1 counts as a secure context, so WebCodecs
+works without https. It stops only the processes it started and removes its temp folder.
+
+PF_CHROME=/path/to/chrome overrides the browser (default: Playwright's "chrome" channel).
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SERVER = HERE.parent
+WEB_DIST = SERVER.parent / "web" / "dist"
+PASSWORD = "correct horse battery"
+PHONES = {"PF-01": "R58X0101AAA", "PF-02": "R58X0102BBB", "PF-03": "R58X0103CCC", "PF-04": "R58X0104DDD"}
+P1, P2, P3, P4 = PHONES.values()
+LABEL = {serial: label for label, serial in PHONES.items()}
+JAR_STAND_IN = b"stand-in for the real scrcpy server jar"
+
+
+# ---------- the lab: the same pieces conftest.py builds ----------
+
+def build_lab(root: Path) -> dict[str, str]:
+    from PIL import Image
+
+    fake, pf, state = root / "fake", root / "pf", root / "state"
+    (fake / "screens").mkdir(parents=True)
+    (fake / "unplugged").mkdir()
+    (fake / "devices").write_text("".join(f"{s} device SM_A156U 310 80\n" for s in PHONES.values()))
+    Image.new("RGB", (1080, 2340), (30, 60, 90)).save(fake / "screens" / "default.png")
+    shutil.copy(HERE / "fake_adb.py", fake / "adb.py")
+    shutil.copy(HERE / "fake_maestro.py", fake / "maestro.py")
+    shutil.copy(HERE / "fake_scrcpy.py", fake / "fake_scrcpy.py")
+    shutil.copy(HERE / "fixtures" / "clip.h264", fake / "clip.h264")
+    pf.mkdir()
+    (pf / "phones.csv").write_text("label,serial,hub_port,notes\n" + "".join(
+        f"{label},{serial},{n},Galaxy A15\n" for n, (label, serial) in enumerate(PHONES.items(), 1)))
+    (pf / "venv" / "bin").mkdir(parents=True)
+    (pf / "venv" / "bin" / "python").symlink_to(sys.executable)
+    conf = root / "phonebotfarm.conf"
+    conf.write_text(f'# e2e conf\nPF_USER=tester\nPF_DIR={pf}\nPF_EXPECTED=4\nPF_TEMP_WARN=40\nPF_TEMP_UNPLUG=45\nALERT_URL=""\n')
+    state.mkdir()
+    (state / "scrcpy-server-5.0.1.jar").write_bytes(JAR_STAND_IN)
+    env = dict(os.environ)
+    env.update(FAKE=str(fake), ADB=str(fake / "adb.py"), PF_CONF=str(conf), PF_STATE_DIR=str(state),
+               PF_WEB_DIST=str(WEB_DIST), PF_APPS_TICK="0", PF_SCHEDULE_TICK="0", PF_HEALTH_TICK="0",
+               PF_MAESTRO=str(fake / "maestro.py"), NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost")
+    r = subprocess.run([sys.executable, "-m", "app.auth", "set-password"], input=PASSWORD.encode(), cwd=SERVER,
+                       env=env, capture_output=True)
+    if r.returncode:
+        raise SystemExit(f"could not set the dashboard password: {r.stderr.decode()}")
+    return env
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def until(fn, what: str, timeout: float = 10.0, every: float = 0.1):
+    """Poll fn until it returns something truthy; raise AssertionError naming `what` otherwise."""
+    end = time.monotonic() + timeout
+    while True:
+        got = fn()
+        if got:
+            return got
+        if time.monotonic() > end:
+            raise AssertionError(f"timed out after {timeout:g}s waiting for {what}")
+        time.sleep(every)
+
+
+class Results:
+    def __init__(self, page_ref, shots: Path | None):
+        self.failed: list[str] = []
+        self.page_ref = page_ref
+        self.shots = shots
+
+    def check(self, name: str, fn) -> bool:
+        try:
+            note = fn()
+        except Exception as e:                                           # noqa: BLE001 - any failure is a FAIL line
+            msg = str(e).strip().splitlines()[0] if str(e).strip() else e.__class__.__name__
+            print(f"FAIL  {name}: {msg}", flush=True)
+            self.failed.append(name)
+            if self.shots:
+                try:
+                    self.shots.mkdir(parents=True, exist_ok=True)
+                    self.page_ref().screenshot(path=str(self.shots / (name.replace(" ", "-")[:60] + ".png")))
+                except Exception:                                        # noqa: BLE001
+                    pass
+            return False
+        print(f"PASS  {name}" + (f" ({note})" if isinstance(note, str) else ""), flush=True)
+        return True
+
+
+# ---------- page helpers ----------
+
+PAINTED_JS = """(sel) => [...document.querySelectorAll(sel)].map(c => {
+  try {
+    if (!c.width || !c.height) return 0;
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    const seen = new Set();
+    for (let i = 0; i < d.length && seen.size < 16; i += 4) if (d[i + 3]) seen.add((d[i] << 16) | (d[i + 1] << 8) | d[i + 2]);
+    return seen.size;
+  } catch (e) { return -1; }
+})"""
+
+FOCUS = 'canvas[aria-label^="Phone screen"]'
+
+
+def painted(page, sel: str = "canvas") -> list[int]:
+    """Distinct colours (capped at 16) in each matching canvas: a painted picture has many, a blank one has none."""
+    return page.evaluate(PAINTED_JS, sel)
+
+
+def picture(page, sel: str = FOCUS):
+    """Where the video sits inside the canvas (it is drawn 'contained'): x, y, width, height in CSS pixels."""
+    loc = page.locator(sel)
+    loc.scroll_into_view_if_needed()
+    box = loc.bounding_box()
+    iw, ih = page.eval_on_selector(sel, "c => [c.width, c.height]")
+    assert iw and ih, "the focus canvas has no picture size yet"
+    s = min(box["width"] / iw, box["height"] / ih)
+    pw, ph = iw * s, ih * s
+    return box["x"] + (box["width"] - pw) / 2, box["y"] + (box["height"] - ph) / 2, pw, ph, iw, ih
+
+
+def at(page, fx: float, fy: float, sel: str = FOCUS) -> tuple[float, float]:
+    x, y, w, h, _, _ = picture(page, sel)
+    return x + fx * w, y + fy * h
+
+
+def tap(page, fx: float = 0.5, fy: float = 0.5) -> None:
+    x, y = at(page, fx, fy)
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.up()
+
+
+def switch_state(page) -> str | None:
+    return page.get_by_role("switch").get_attribute("aria-checked")
+
+
+# ---------- the run ----------
+
+def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
+    from playwright.sync_api import sync_playwright
+
+    fake = Path(lab["FAKE"])
+
+    def ctl(serial: str) -> list[dict]:
+        path = fake / "scrcpy" / f"{serial}.control.jsonl"
+        out = []
+        for line in path.read_text(encoding="utf-8").splitlines() if path.is_file() else []:
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                pass                                                     # the fake is still writing this line
+        return out
+
+    def status() -> dict:
+        r = page.request.get(base + "/api/stream/status")
+        assert r.ok, f"/api/stream/status answered {r.status}"
+        return r.json()
+
+    console_errors: list[str] = []
+    csp: list[str] = []
+
+    with sync_playwright() as pw:
+        exe = os.environ.get("PF_CHROME")
+        browser = pw.chromium.launch(**({"executable_path": exe} if exe else {"channel": "chrome"}), headless=True)
+        try:
+            ctx = browser.new_context(viewport={"width": 1400, "height": 1100})
+            page = ctx.new_page()
+            page.on("console", lambda m: console_errors.append(f"{m.type}: {m.text}") if m.type == "error" else None)
+            page.on("pageerror", lambda e: console_errors.append(f"pageerror: {e}"))
+            page.expose_function("pfCsp", lambda s: csp.append(s))
+            page.add_init_script("document.addEventListener('securitypolicyviolation', e => window.pfCsp("
+                                 "e.violatedDirective + ' blocked ' + e.blockedURI));")
+            res = Results(lambda: page, shots)
+            check = res.check
+
+            # ---- sign in and the wall ----
+            def sign_in():
+                page.goto(base + "/")
+                page.locator('input[type="password"]').fill(PASSWORD)
+                page.get_by_role("button", name="Sign in").click()
+                page.get_by_role("button", name="Pause live wall").wait_for(timeout=15000)
+            check("sign in", sign_in)
+
+            check("the wall shows 4 live tiles", lambda: until(lambda: page.locator("canvas").count() == 4, "4 canvases", 15))
+
+            def wall_paints():
+                until(lambda: sum(n >= 8 for n in painted(page)) >= 3, "3 tiles with a picture", 10)
+                return f"{sum(n >= 8 for n in painted(page))} of {page.locator('canvas').count()} painted"
+            check("at least 3 tiles are painted within 10 s", wall_paints)
+
+            def wall_sessions():
+                s = until(lambda: (lambda st: st if sum(x["profile"] == "wall" for x in st["sessions"]) >= 3 else None)(status()),
+                          "3 wall sessions", 8)
+                assert s["jar"] is True, "status says the scrcpy jar is missing"
+                return f"{len(s['sessions'])} sessions, version {s['version']}"
+            check("/api/stream/status lists the wall sessions", wall_sessions)
+
+            check("the header says there is no smart plug", lambda: page.get_by_text("No smart plug").wait_for(timeout=5000))
+
+            # ---- the focus view ----
+            def open_focus():
+                page.get_by_title("Open PF-01's screen").click()
+                page.wait_for_url(f"**/screen/{P1}", timeout=10000)
+                until(lambda: any(n >= 8 for n in painted(page, FOCUS)), "the focus canvas to paint", 15)
+                assert page.locator("canvas").count() == 1, "expected the focus canvas to be the only live canvas"
+            check("a tile opens /screen/<serial> and the focus canvas paints", open_focus)
+
+            def drag():
+                before = len(ctl(P1))
+                x0, y0 = at(page, 0.25, 0.75)
+                x1, y1 = at(page, 0.5, 0.5)
+                x2, y2 = at(page, 0.75, 0.25)
+                page.mouse.move(x0, y0)
+                page.mouse.down()
+                page.mouse.move(x1, y1, steps=6)
+                page.mouse.move(x2, y2, steps=6)
+                page.mouse.up()
+                until(lambda: any(m["type"] == "touch" and m["action"] == 1 for m in ctl(P1)[before:]), "the touch up", 8)
+                touches = [m for m in ctl(P1)[before:] if m["type"] == "touch"]
+                acts = [m["action"] for m in touches]
+                assert acts[0] == 0 and acts[-1] == 1 and 2 in acts, f"touch actions were {acts}, expected down, moves, up"
+                assert all(m["pointer"] == touches[0]["pointer"] for m in touches), "the finger changed pointer id mid-drag"
+                (iw, ih) = (touches[0]["w"], touches[0]["h"])
+                down, up = touches[0], touches[-1]
+                assert (iw, ih) == (144, 256), f"touch was sent for a {iw}x{ih} screen"
+                for got, want, name in ((down, (0.25, 0.75), "down"), (up, (0.75, 0.25), "up")):
+                    ex, ey = want[0] * iw, want[1] * ih
+                    assert abs(got["x"] - ex) <= 2 and abs(got["y"] - ey) <= 2, \
+                        f"{name} landed at ({got['x']}, {got['y']}), expected about ({ex:g}, {ey:g})"
+                mids = [m for m in touches if m["action"] == 2]
+                assert any(abs(m["x"] - 72) <= 12 and abs(m["y"] - 128) <= 20 for m in mids), "no move passed near the middle"
+                return f"{len(touches)} touch records"
+            check("a drag sends touch down, moves and up at the right places", drag)
+
+            def type_e_acute():
+                before = len(ctl(P1))
+                # Playwright's keyboard only knows US keys, so send the key event a Spanish keyboard would: key "é".
+                cdp = ctx.new_cdp_session(page)
+                cdp.send("Input.dispatchKeyEvent", {"type": "keyDown", "key": "é", "text": "é", "unmodifiedText": "é"})
+                cdp.send("Input.dispatchKeyEvent", {"type": "keyUp", "key": "é"})
+                got = until(lambda: [m for m in ctl(P1)[before:] if m["type"] == "clipboard"], "a clipboard message", 8)
+                assert got[0]["paste"] is True and got[0]["text"] == "é", f"got {got[0]}"
+            check("typing é sets the clipboard and pastes it", type_e_acute)
+
+            def escape_is_back():
+                before = len(ctl(P1))
+                page.keyboard.press("Escape")
+                until(lambda: [(m["action"], m["code"]) for m in ctl(P1)[before:] if m["type"] == "key"] == [(0, 4), (1, 4)],
+                      "Back down and up (keycode 4)", 8)
+            check("Escape sends the Back key", escape_is_back)
+
+            def ctrl_r_stays_local():
+                before = len(ctl(P1))
+                page.keyboard.press("Control+r")
+                page.keyboard.press("Escape")                            # the sentinel: when Back arrives, anything Ctrl+R sent is already here
+                until(lambda: any(m["type"] == "key" and m["code"] == 4 for m in ctl(P1)[before:]), "the sentinel Back key", 8)
+                sent = [m for m in ctl(P1)[before:] if not (m["type"] == "key" and m["code"] == 4)]
+                assert not sent, f"Ctrl+R sent {sent}"
+            check("Ctrl+R is not forwarded to the phone", ctrl_r_stays_local)
+
+            # ---- sync control ----
+            def switch_off_on_load():
+                page.reload()
+                page.get_by_role("switch").wait_for(timeout=15000)
+                assert switch_state(page) == "false", f"aria-checked was {switch_state(page)}"
+                until(lambda: any(n >= 8 for n in painted(page, FOCUS)), "the focus canvas to paint again", 15)
+            check("sync is off when the page loads", switch_off_on_load)
+
+            def sync_on():
+                page.get_by_role("switch").click()
+                assert switch_state(page) == "true"
+                page.get_by_text("Controlling 4 phones").wait_for(timeout=20000)
+            check("turning sync on shows Controlling 4 phones", sync_on)
+
+            def tap_everywhere():
+                before = {s: len(ctl(s)) for s in PHONES.values()}
+                tap(page)
+                until(lambda: all([m["type"] for m in ctl(s)[before[s]:]] == ["touch", "touch"] for s in PHONES.values()),
+                      "a down and an up on every phone", 10)
+            check("a tap on the main screen reaches all four phones", tap_everywhere)
+
+            def untick_one():
+                page.get_by_label("Control PF-04 too").uncheck()
+                page.get_by_text("Controlling 3 phones").wait_for(timeout=20000)
+                before = {s: len(ctl(s)) for s in PHONES.values()}
+                tap(page)
+                until(lambda: all(len(ctl(s)) >= before[s] + 2 for s in (P1, P2, P3)), "the tap on the three phones still in sync", 10)
+                time.sleep(1.5)                                          # time for a stray tap to show up on the fourth
+                assert len(ctl(P4)) == before[P4], "the un-ticked phone still received input"
+            check("un-ticking a phone stops it receiving input", untick_one)
+
+            def rotate_one():
+                (fake / "scrcpy").mkdir(exist_ok=True)
+                (fake / "scrcpy" / f"{P3}.rotate").touch()
+                page.get_by_text("Controlling 2 phones, 1 skipped").wait_for(timeout=25000)
+                page.get_by_text("rotated").first.wait_for(timeout=5000)
+                before = {s: len(ctl(s)) for s in PHONES.values()}
+                tap(page)
+                until(lambda: all(len(ctl(s)) >= before[s] + 2 for s in (P1, P2)), "the tap on the two phones still in sync", 10)
+                time.sleep(1.5)
+                assert len(ctl(P3)) == before[P3], "the rotated phone received a tap"
+                assert len(ctl(P4)) == before[P4], "the un-ticked phone received a tap"
+            check("a rotated phone shows rotated, is counted as skipped, and gets no touch", rotate_one)
+
+            # ---- back to the wall ----
+            def pause_wall():
+                page.get_by_role("navigation", name="Main").get_by_role("link", name="Phones").first.click()
+                btn = page.get_by_role("button", name="Pause live wall")
+                btn.wait_for(timeout=15000)
+                btn.click()
+                until(lambda: not status()["sessions"], "no sessions after Pause live wall", 8, 0.25)
+            check("leaving the screen and pausing the wall empties the sessions within 8 s", pause_wall)
+
+            # ---- the whole run ----
+            def clean_console():
+                assert not csp, f"CSP violations: {csp}"
+                assert not console_errors, f"{len(console_errors)} console error(s): {console_errors[:3]}"
+            check("the page reports no console errors, including no CSP violation", clean_console)
+            return res.failed
+        finally:
+            browser.close()
+
+
+def stop(proc: subprocess.Popen) -> None:
+    """Stop the dashboard we started and anything it started (the fake phones' servers), nothing else."""
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            proc.wait(timeout=5)
+
+
+def main(argv: list[str]) -> int:
+    shots = Path(argv[argv.index("--shots") + 1]) if "--shots" in argv else None
+    if not (WEB_DIST / "index.html").is_file():
+        print("FAIL  the web app is not built: run `npm run build` in dashboard/web first", flush=True)
+        return 1
+    root = Path(tempfile.mkdtemp(prefix="pf-e2e-"))
+    proc: subprocess.Popen | None = None
+    log = root / "dashboard.log"
+    try:
+        lab = build_lab(root)
+        port = free_port()
+        with open(log, "wb") as out:
+            proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port),
+                                     "--log-level", "warning"], cwd=SERVER, env=lab, stdout=out, stderr=subprocess.STDOUT,
+                                    start_new_session=True)
+        base = f"http://127.0.0.1:{port}"
+
+        def up() -> bool:
+            if proc.poll() is not None:
+                raise SystemExit(f"the dashboard exited early:\n{log.read_text(errors='replace')[-2000:]}")
+            try:
+                return urllib.request.urlopen(base + "/api/session", timeout=2).status == 200
+            except OSError:
+                return False
+        until(up, "the dashboard to answer", 30, 0.3)
+        failed = run(base, lab, shots)
+        if failed:
+            print(f"\n{len(failed)} check(s) failed. The dashboard's log:\n{log.read_text(errors='replace')[-3000:]}", flush=True)
+            return 1
+        print("\nAll checks passed.", flush=True)
+        return 0
+    finally:
+        if proc is not None:
+            stop(proc)
+        shutil.rmtree(root, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))        # a cancelled CI job still stops the dashboard we started
+    sys.exit(main(sys.argv[1:]))
