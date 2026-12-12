@@ -5,13 +5,14 @@ must agree with each other honest: the app's paths against the installer's, the 
 files the bundle needs.
 """
 import json
-import os
 import plistlib
 import re
 import struct
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parents[3]
 DESKTOP = REPO / "desktop"
@@ -134,6 +135,8 @@ def installer_function(name: str) -> str:
 
 
 INSTALLER_ADDRESS = "https://example.com/install-mac.sh"
+# These run the installer's shell function. The installer is for macOS, and CI runs them there and on Linux.
+needs_bash = pytest.mark.skipif(sys.platform == "win32", reason="runs a shell function with POSIX paths")
 
 
 def run_step_desktop(tmp_path, *, mode="auto", installed=False, running=False, build_ok=True, cargo=True, dry_run=0):
@@ -175,6 +178,7 @@ echo DONE
     return result, done, app
 
 
+@needs_bash
 def test_the_installer_rebuilds_the_desktop_app_that_is_already_installed(tmp_path):
     result, calls, app = run_step_desktop(tmp_path, installed=True)
     assert result.returncode == 0 and "DONE" in result.stdout, result.stdout + result.stderr
@@ -182,6 +186,7 @@ def test_the_installer_rebuilds_the_desktop_app_that_is_already_installed(tmp_pa
     assert "OK" in result.stdout and "WARN" not in result.stdout, result.stdout
 
 
+@needs_bash
 def test_the_installer_does_not_add_the_desktop_app_to_a_mac_that_never_had_it(tmp_path):
     result, calls, _ = run_step_desktop(tmp_path, installed=False)
     assert result.returncode == 0 and "DONE" in result.stdout, result.stdout + result.stderr
@@ -189,6 +194,7 @@ def test_the_installer_does_not_add_the_desktop_app_to_a_mac_that_never_had_it(t
     assert "--desktop" in result.stdout, "it should say how to add the app"
 
 
+@needs_bash
 def test_desktop_flag_builds_it_for_the_first_time_and_no_desktop_skips_it(tmp_path):
     first, second = tmp_path / "first", tmp_path / "second"
     first.mkdir()
@@ -199,12 +205,14 @@ def test_desktop_flag_builds_it_for_the_first_time_and_no_desktop_skips_it(tmp_p
     assert result.returncode == 0 and calls == [] and "--no-desktop" in result.stdout, (result.stdout, calls)
 
 
+@needs_bash
 def test_the_desktop_app_comes_back_when_it_was_running(tmp_path):
     result, calls, app = run_step_desktop(tmp_path, installed=True, running=True)
     assert result.returncode == 0, result.stdout + result.stderr
     assert calls == [f"build {INSTALLER_ADDRESS}", f"open {app}"], f"build first, then open the new app: {calls}"
 
 
+@needs_bash
 def test_a_desktop_build_that_fails_is_a_warning_and_the_running_app_comes_back(tmp_path):
     result, calls, app = run_step_desktop(tmp_path, installed=True, running=True, build_ok=False)
     assert result.returncode == 0 and "DONE" in result.stdout, "the dashboard update must not stop because the desktop app did not build"
@@ -212,12 +220,14 @@ def test_a_desktop_build_that_fails_is_a_warning_and_the_running_app_comes_back(
     assert calls == [f"build {INSTALLER_ADDRESS}", f"open {app}"], f"the app that was running should be reopened: {calls}"
 
 
+@needs_bash
 def test_without_rust_the_desktop_step_says_so_and_does_not_try(tmp_path):
     result, calls, _ = run_step_desktop(tmp_path, installed=True, cargo=False)
     assert result.returncode == 0 and "DONE" in result.stdout, result.stdout + result.stderr
     assert calls == [] and "WARN" in result.stdout and "rustup" in result.stdout, (result.stdout, calls)
 
 
+@needs_bash
 def test_a_dry_run_builds_and_opens_nothing(tmp_path):
     result, calls, _ = run_step_desktop(tmp_path, installed=True, running=True, dry_run=1)
     assert result.returncode == 0 and "DONE" in result.stdout, result.stdout + result.stderr
