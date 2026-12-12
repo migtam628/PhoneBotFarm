@@ -3,6 +3,7 @@ Everything lives under a temp folder; nothing on the real host is touched."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import threading
@@ -103,19 +104,24 @@ def lab():
 
 
 STREAM_PHONES = ["R58X0101AAA", "R58X0102BBB", "R58X0103CCC", "R58X0104DDD"]
+STAND_IN_JAR = b"stand-in for the real scrcpy server jar"
+STAND_IN_JAR_SHA256 = hashlib.sha256(STAND_IN_JAR).hexdigest()
 
 
 @pytest.fixture()
-def stream_lab(lab):
+def stream_lab(lab, monkeypatch):
     """Four cool, online phones for the stream tests, a stand-in scrcpy jar in the state folder, and a
     clean stream module. The shared DEVICES list has a warm, a hot and an unauthorized phone, so the
-    stream tests bring their own. Returns the serials, P1 to P4."""
-    from app.services import stream
+    stream tests bring their own. The stand-in plays the pinned jar: the dashboard's pinned hash and the
+    fake phones' answer to sha256sum are both the stand-in's. Returns the serials, P1 to P4."""
+    from app.services import scrcpy_proto, stream
+    monkeypatch.setattr(scrcpy_proto, "JAR_SHA256", STAND_IN_JAR_SHA256)
+    monkeypatch.setenv("FAKE_JAR_SHA256", STAND_IN_JAR_SHA256)
     stream.reset()
     phones._lock = asyncio.Lock()      # every asyncio.run makes a new loop; a lock keeps the first one it saw
     (FAKE / "devices").write_text("".join(f"{s} device SM_A156U 310 80\n" for s in STREAM_PHONES))
     STATE.mkdir(parents=True, exist_ok=True)
-    (STATE / "scrcpy-server-5.0.1.jar").write_bytes(b"stand-in for the real scrcpy server jar")
+    (STATE / "scrcpy-server-5.0.1.jar").write_bytes(STAND_IN_JAR)
     phones.invalidate()
     yield list(STREAM_PHONES)
     stream.reset()
