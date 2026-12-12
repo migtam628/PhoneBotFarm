@@ -1,0 +1,24 @@
+[package]
+name = "phonebotfarm-desktop"
+version = "1.0.0"
+edition = "2021"
+description = "PhoneBotFarm desktop app: a tray icon and a window for the lab dashboard"
+publish = false
+
+[lib]
+name = "phonebotfarm_desktop"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+phonebotfarm-core = { path = "../core" }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+
+[features]
+# Needed by release builds made with plain cargo (the Tauri command-line tool turns it on itself): without it the
+# app would look for a development server. build-mac.sh passes it.
+custom-protocol = ["tauri/custom-protocol"]

@@ -1,0 +1,250 @@
+//! PhoneBotFarm desktop app: a tray icon that shows whether the lab dashboard is running, and a window that shows it.
+//! The dashboard itself keeps running as a boot service whether or not this app is open; the app only looks at it.
+//! The window is a plain web view of the dashboard: it has no access to this app's commands, and it may only show
+//! the dashboard's own address.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use phonebotfarm_core as pf;
+use tauri::image::Image;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{TrayIcon, TrayIconBuilder};
+use tauri::{AppHandle, Manager, RunEvent, Wry};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use tauri_plugin_opener::OpenerExt;
+
+const TRAY_RUNNING: &[u8] = include_bytes!("../icons/tray-running.png");
+const TRAY_DOWN: &[u8] = include_bytes!("../icons/tray-down.png");
+#[cfg(target_os = "macos")]
+const INSTALLER_URL: &str = match option_env!("PF_INSTALLER_URL") {
+    Some(url) => url,
+    None => pf::DEFAULT_INSTALLER_URL,
+};
+const POLL_EVERY: Duration = Duration::from_secs(5);
+
+struct Rows {
+    status: MenuItem<Wry>,
+    open: MenuItem<Wry>,
+    restart: MenuItem<Wry>,
+    log: MenuItem<Wry>,
+    setup: MenuItem<Wry>,
+}
+
+struct Shared {
+    state: Mutex<pf::DashboardState>,
+}
+
+/// Reads the installer's definition of the dashboard service and asks the dashboard if it is up.
+fn read_state() -> pf::DashboardState {
+    #[cfg(target_os = "macos")]
+    let (installed, port) = match std::fs::read(pf::LAUNCHD_PLIST_PATH) {
+        Ok(data) => (
+            true,
+            pf::port_from_launchd_plist(&data).unwrap_or(pf::DEFAULT_PORT),
+        ),
+        Err(_) => (false, pf::DEFAULT_PORT),
+    };
+    // Other systems have no launchd definition to read yet, so they look at the default port.
+    #[cfg(not(target_os = "macos"))]
+    let (installed, port) = (true, pf::DEFAULT_PORT);
+    pf::classify(
+        installed,
+        port,
+        pf::dashboard_answers(port, Duration::from_secs(2)),
+    )
+}
+
+fn apply(rows: &Rows, tray: &TrayIcon<Wry>, state: pf::DashboardState) {
+    let model = pf::menu_model(state);
+    let can_manage = cfg!(target_os = "macos"); // restarting and updating are done with macOS tools
+    let _ = rows.status.set_text(&model.status);
+    let _ = rows.open.set_enabled(model.can_open);
+    let _ = rows.restart.set_enabled(model.can_restart && can_manage);
+    let _ = rows.setup.set_enabled(can_manage);
+    let _ = rows.setup.set_text(model.setup_title);
+    let _ = rows
+        .log
+        .set_enabled(std::path::Path::new(pf::DASHBOARD_LOG_PATH).exists());
+    let bytes = if model.icon == pf::Icon::Running {
+        TRAY_RUNNING
+    } else {
+        TRAY_DOWN
+    };
+    if let Ok(image) = Image::from_bytes(bytes) {
+        let _ = tray.set_icon_templated(Some(image));
+    }
+}
+
+fn alert(app: &AppHandle, title: &str, detail: &str) {
+    app.dialog()
+        .message(detail)
+        .title(title)
+        .kind(MessageDialogKind::Error)
+        .blocking_show();
+}
+
+fn open_dashboard(app: &AppHandle, port: u16) {
+    if let Some(window) = app.get_webview_window("dashboard") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        return;
+    }
+    let Ok(address) = pf::dashboard_url(port).parse::<tauri::Url>() else {
+        return;
+    };
+    // Built off the menu's thread: creating a window from inside an event handler can stall on Windows.
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let built = tauri::WebviewWindowBuilder::new(
+            &app,
+            "dashboard",
+            tauri::WebviewUrl::External(address),
+        )
+        .title("PhoneBotFarm")
+        .inner_size(1360.0, 860.0)
+        .min_inner_size(480.0, 600.0)
+        .on_navigation(move |to| pf::allows_navigation(to, port))
+        .build();
+        match built {
+            Ok(window) => {
+                let _ = window.set_focus();
+            }
+            Err(error) => alert(&app, "The dashboard window didn't open", &error.to_string()),
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn restart_dashboard(app: AppHandle) {
+    std::thread::spawn(move || {
+        match std::process::Command::new("/usr/bin/osascript")
+            .arg("-e")
+            .arg(pf::restart_applescript())
+            .output()
+        {
+            Ok(done) if done.status.success() => {}
+            Ok(done) => {
+                let text = String::from_utf8_lossy(&done.stderr).to_string();
+                // Cancelling the password dialog is not an error worth a message.
+                if !text.contains("User canceled") {
+                    alert(&app, "The dashboard didn't restart", &text);
+                }
+            }
+            Err(error) => alert(&app, "The dashboard didn't restart", &error.to_string()),
+        }
+    });
+}
+
+/// Runs the one-line installer in Terminal, where it can show its progress and ask for the Mac password.
+#[cfg(target_os = "macos")]
+fn set_up_or_update(app: &AppHandle) {
+    use std::os::unix::fs::PermissionsExt;
+    let file = std::env::temp_dir().join("PhoneBotFarm-setup.command");
+    let result = std::fs::write(&file, pf::update_command_file(INSTALLER_URL))
+        .and_then(|_| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)))
+        .and_then(|_| {
+            std::process::Command::new("/usr/bin/open")
+                .arg(&file)
+                .spawn()
+                .map(|_| ())
+        });
+    if let Err(error) = result {
+        alert(app, "Couldn't start the setup", &error.to_string());
+    }
+}
+
+pub fn run() {
+    let shared = Arc::new(Shared {
+        state: Mutex::new(pf::DashboardState::NotSetUp),
+    });
+    let for_setup = shared.clone();
+
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .setup(move |app| {
+            // No Dock icon: this is a menu-bar app, like the dashboard service it watches.
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            let start = pf::menu_model(pf::DashboardState::NotSetUp);
+            let rows = Arc::new(Rows {
+                status: MenuItem::with_id(app, "status", "Checking…", false, None::<&str>)?,
+                open: MenuItem::with_id(app, "open", "Open dashboard", false, Some("CmdOrCtrl+O"))?,
+                restart: MenuItem::with_id(
+                    app,
+                    "restart",
+                    "Restart dashboard…",
+                    false,
+                    None::<&str>,
+                )?,
+                log: MenuItem::with_id(app, "log", "Show log", false, None::<&str>)?,
+                setup: MenuItem::with_id(app, "setup", start.setup_title, false, None::<&str>)?,
+            });
+            let quit =
+                MenuItem::with_id(app, "quit", "Quit PhoneBotFarm", true, Some("CmdOrCtrl+Q"))?;
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &rows.status,
+                    &rows.open,
+                    &PredefinedMenuItem::separator(app)?,
+                    &rows.restart,
+                    &rows.log,
+                    &PredefinedMenuItem::separator(app)?,
+                    &rows.setup,
+                    &PredefinedMenuItem::separator(app)?,
+                    &quit,
+                ],
+            )?;
+
+            let on_click = for_setup.clone();
+            let tray = TrayIconBuilder::with_id("main")
+                .icon_templated(Image::from_bytes(TRAY_DOWN)?)
+                .tooltip("PhoneBotFarm")
+                .menu(&menu)
+                .show_menu_on_left_click(true)
+                .on_menu_event(move |app, event| match event.id().as_ref() {
+                    "open" => {
+                        if let pf::DashboardState::Running { port } =
+                            *on_click.state.lock().unwrap()
+                        {
+                            open_dashboard(app, port);
+                        }
+                    }
+                    #[cfg(target_os = "macos")]
+                    "restart" => restart_dashboard(app.clone()),
+                    "log" => {
+                        let _ = app.opener().open_path(pf::DASHBOARD_LOG_PATH, None::<&str>);
+                    }
+                    #[cfg(target_os = "macos")]
+                    "setup" => set_up_or_update(app),
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .build(app)?;
+
+            // Watch the dashboard: every few seconds, read its definition, ask it if it is up, update the menu.
+            let watcher = shared.clone();
+            std::thread::spawn(move || loop {
+                let state = read_state();
+                *watcher.state.lock().unwrap() = state;
+                apply(&rows, &tray, state);
+                std::thread::sleep(POLL_EVERY);
+            });
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("PhoneBotFarm couldn't start");
+
+    app.run(|_app, event| {
+        // Closing the window must not quit a menu-bar app.
+        if let RunEvent::ExitRequested { api, code, .. } = event {
+            if code.is_none() {
+                api.prevent_exit();
+            }
+        }
+    });
+}
