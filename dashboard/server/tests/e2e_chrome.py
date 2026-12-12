@@ -32,6 +32,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SERVER = HERE.parent
 WEB_DIST = SERVER.parent / "web" / "dist"
+# A real window is smaller than its screen (title bar, browser chrome). Headless Chrome reports screen == window
+# unless told otherwise, which would turn the full-screen layout on by itself.
+SCREEN = {"width": 1920, "height": 1200}
 PASSWORD = "correct horse battery"
 PHONES = {"PF-01": "R58X0101AAA", "PF-02": "R58X0102BBB", "PF-03": "R58X0103CCC", "PF-04": "R58X0104DDD"}
 P1, P2, P3, P4 = PHONES.values()
@@ -196,7 +199,7 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
         browser = pw.chromium.launch(**({"executable_path": exe} if exe else {"channel": "chrome"}), headless=True,
                                      args=["--host-resolver-rules=MAP pf-lab.test 127.0.0.1", "--no-proxy-server"])
         try:
-            ctx = browser.new_context(viewport={"width": 1400, "height": 1100})
+            ctx = browser.new_context(viewport={"width": 1400, "height": 1100}, screen=SCREEN)
             page = ctx.new_page()
             page.on("console", lambda m: console_errors.append(f"{m.type}: {m.text}") if m.type == "error" else None)
             page.on("pageerror", lambda e: console_errors.append(f"pageerror: {e}"))
@@ -352,7 +355,7 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
                 p2 = ctx2 = None
                 errors: list[str] = []
                 try:
-                    ctx2 = browser.new_context(viewport={"width": 1400, "height": 1100})
+                    ctx2 = browser.new_context(viewport={"width": 1400, "height": 1100}, screen=SCREEN)
                     p2 = ctx2.new_page()
                     p2.on("console", lambda m: errors.append(f"{m.type}: {m.text}") if m.type == "error" else None)
                     p2.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
@@ -482,8 +485,100 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
                 return page.url.rsplit("/", 1)[-1]
             check("the last view (wall or focus) is remembered across a reload", last_view_is_remembered)
 
+            # ---- the full-screen layout and the keyboard shortcuts ----
+            sidebar = lambda: page.get_by_role("navigation", name="Main").first
+
+            def full_screen_layout_on_and_off():
+                page.goto(base + "/screen")
+                until(lambda: page.locator("[data-live-serial]").count() == 4, "the wall tiles", 15, 0.3)
+                assert sidebar().is_visible(), "the sidebar should show in the normal layout"
+                page.get_by_role("button", name="Full screen").click()
+                until(lambda: not sidebar().is_visible(), "the sidebar to hide in full screen", 5, 0.1)
+                bar = page.get_by_role("toolbar", name="Screen controls")
+                assert bar.is_visible(), "no controls bar in the full-screen layout"
+                assert until(lambda: page.evaluate("document.fullscreenElement !== null"), "the browser to enter fullscreen", 5, 0.1), "the browser did not go full screen"
+                # the pointer is still over the button it just clicked, which keeps the bar up; move it to the page, then keep still
+                page.mouse.move(600, 600)
+                until(lambda: bar.get_attribute("data-shown") == "false", "the bar to hide after 3 s", 8, 0.2)
+                # it slides over 200 ms; a button left focused by a mouse click must not hold it on screen
+                until(lambda: (lambda b: b["y"] + b["height"] <= 1)(bar.bounding_box()),
+                      "the bar to slide fully off screen after a mouse click left its button focused", 3, 0.1)
+                page.mouse.move(300, 300)
+                page.mouse.move(320, 330)
+                until(lambda: bar.get_attribute("data-shown") == "true", "the bar to come back on pointer movement", 3, 0.1)
+                # leaving the browser's full screen (as Esc does) returns the normal layout
+                page.evaluate("document.exitFullscreen()")
+                until(lambda: sidebar().is_visible(), "the sidebar to return after leaving full screen", 5, 0.1)
+            check("Full screen hides the sidebar and slides the bar away when idle; leaving full screen brings the layout back", full_screen_layout_on_and_off)
+
+            def window_that_fills_the_screen_goes_full_screen_by_itself():
+                ctx3 = browser.new_context(viewport={"width": 1400, "height": 1100}, screen={"width": 1400, "height": 1100})
+                try:
+                    p3 = ctx3.new_page()
+                    p3.goto(base + "/")
+                    p3.locator('input[type="password"]').fill(PASSWORD)
+                    p3.get_by_role("button", name="Sign in").click()
+                    p3.goto(base + "/screen")
+                    p3.get_by_role("toolbar", name="Screen controls").wait_for(timeout=15000)
+                    assert not p3.get_by_role("navigation", name="Main").first.is_visible(), "the sidebar stayed with a window as big as the screen"
+                    p3.goto(base + "/")
+                    p3.get_by_role("navigation", name="Main").first.wait_for(timeout=15000)
+                    assert p3.get_by_role("navigation", name="Main").first.is_visible(), "other pages should keep their sidebar"
+                finally:
+                    ctx3.close()
+            check("a window as big as the screen gets the full-screen layout on the Screen page only", window_that_fills_the_screen_goes_full_screen_by_itself)
+
+            def shortcuts_switch_views():
+                page.goto(base + "/screen")
+                until(lambda: page.locator("[data-live-serial]").count() == 4, "the wall tiles", 15, 0.3)
+                page.keyboard.press("Control+Alt+Digit2")
+                page.wait_for_url("**/screen/*", timeout=8000)
+                first = page.url.rsplit("/", 1)[-1]
+                until(lambda: any(n >= 8 for n in painted(page, FOCUS)), "the focus canvas to paint", 15)
+                page.keyboard.press("Control+Alt+BracketRight")
+                until(lambda: page.url.rsplit("/", 1)[-1] != first, "next phone", 8, 0.1)
+                second = page.url.rsplit("/", 1)[-1]
+                page.keyboard.press("Control+Alt+BracketLeft")
+                until(lambda: page.url.rsplit("/", 1)[-1] == first, "previous phone", 8, 0.1)
+                page.keyboard.press("Control+Alt+KeyF")
+                until(lambda: not sidebar().is_visible(), "Ctrl+Alt+F to turn full screen on", 5, 0.1)
+                assert page.get_by_role("navigation", name="Choose a phone").is_visible(), "no filmstrip in the full-screen Focus"
+                tools = page.get_by_text("Control all phones")
+                assert tools.is_visible(), "the tools panel should start open"
+                page.mouse.move(700, 600)
+                page.mouse.move(710, 610)                                 # wakes the bar so its buttons can be clicked
+                page.get_by_role("button", name="Hide tools").click()
+                until(lambda: not tools.is_visible(), "the tools panel to hide", 3, 0.1)
+                page.get_by_role("button", name="Show tools").click()
+                until(lambda: tools.is_visible(), "the tools panel to come back", 3, 0.1)
+                page.keyboard.press("Control+Alt+KeyF")
+                until(lambda: sidebar().is_visible(), "Ctrl+Alt+F to turn full screen off", 5, 0.1)
+                page.keyboard.press("Control+Alt+Digit1")
+                page.wait_for_url("**/screen", timeout=8000)
+                return f"focus {first[-3:]}, next {second[-3:]}, back, full screen on and off, wall"
+            check("Ctrl+Alt+2 Focus, ] next phone, [ previous, F full screen, 1 Wall", shortcuts_switch_views)
+
+            def typing_reaches_the_phone_and_shortcuts_do_not():
+                page.goto(f"{base}/screen/{P1}")
+                until(lambda: any(n >= 8 for n in painted(page, FOCUS)), "the focus canvas to paint", 15)
+                before = len(ctl(P1))
+                x, y = at(page, 0.5, 0.5)
+                page.mouse.click(x, y)
+                page.keyboard.type("k")
+                until(lambda: any(m["type"] == "text" and m["text"] == "k" for m in ctl(P1)[before:]), "the letter k to reach the phone", 8)
+                assert page.url.endswith(f"/screen/{P1}"), f"typing changed the page to {page.url}"
+                mid = len(ctl(P1))
+                page.keyboard.press("Control+Alt+Digit1")                # a shortcut, then a sentinel letter on the wall
+                page.wait_for_url("**/screen", timeout=8000)
+                time.sleep(0.5)
+                assert not [m for m in ctl(P1)[mid:] if m["type"] == "text"], f"a shortcut typed into the phone: {ctl(P1)[mid:]}"
+            check("typing in Focus reaches the phone without changing the view, and a shortcut types nothing into it", typing_reaches_the_phone_and_shortcuts_do_not)
+
             # ---- a phone whose scrcpy server crashes at startup (like a Galaxy A10e on Android 9) ----
             def a_crashing_phone_is_explained():
+                # A focus session an earlier check opened on this phone lingers a few seconds after its page left; wait it out.
+                until(lambda: not [s for s in status()["sessions"] if s["serial"] == P3 and s["profile"] == "focus"],
+                      "the earlier focus session on this phone to stop", 15, 0.25)
                 (fake / "scrcpy").mkdir(exist_ok=True)
                 (fake / "logcat").mkdir(exist_ok=True)
                 (fake / "scrcpy" / f"{P3}.die").write_text("Aborted")

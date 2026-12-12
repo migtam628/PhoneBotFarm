@@ -4,6 +4,9 @@ import { navigate } from "../App";
 import StreamCanvas, { useTabVisible } from "../components/StreamCanvas";
 import { useLiveTiles, type LiveTiles } from "../components/useLiveTiles";
 import ViewSwitch from "../components/ViewSwitch";
+import ScreenBar from "../components/ScreenBar";
+import { useFullScreenState } from "../components/useFullScreen";
+import { useScreenShortcuts } from "../components/useScreenShortcuts";
 import { Battery, Dot, ErrorLine, PageHead, Temp, stateColor, stateText } from "../components/ui";
 import { fitGrid } from "../gridFit";
 import { pickFocus, readLast, writeView } from "../screenView";
@@ -93,6 +96,12 @@ export default function WallView() {
   const tiles = useLiveTiles(streamable, { enabled, ticked: tickedSet });
   const grid = fitGrid(phones.length, size.w, size.h, { gap: GAP });
   const ready = phones.filter((p) => p.state === "device").map((p) => p.serial);
+  const fs = useFullScreenState();
+  const openFocus = () => {
+    const target = pickFocus(readLast(), ready);
+    if (target) navigate(`/screen/${encodeURIComponent(target)}`);
+  };
+  useScreenShortcuts({ focus: openFocus, fullscreen: fs.toggle });
   const tick = (serial: string, on: boolean) =>
     setUnticked((cur) => {
       const n = new Set(cur);
@@ -102,27 +111,27 @@ export default function WallView() {
       return n;
     });
 
+  const controls = (
+    <>
+      <span className="mr-2 text-muted" role="status">
+        {data ? `${phones.length} ${phones.length === 1 ? "phone" : "phones"}, ${tiles.live.size} live` : "Loading phones…"}
+      </span>
+      <button className="btn" disabled={!support.ok} title={support.ok ? "Stop the live video; still pictures stay" : support.message} onClick={() => setPaused((p) => !p)}>
+        {paused ? "Resume live wall" : "Pause live wall"}
+      </button>
+      <button className="btn" onClick={fs.toggle} title="Ctrl+Alt+F">
+        {fs.on ? "Exit full screen" : "Full screen"}
+      </button>
+      <ViewSwitch view="wall" focusDisabled={!ready.length} onChange={openFocus} />
+    </>
+  );
+
   return (
     <div>
-      <PageHead title="Screen">
-        <span className="mr-2 text-muted" role="status">
-          {data ? `${phones.length} ${phones.length === 1 ? "phone" : "phones"}, ${tiles.live.size} live` : "Loading phones…"}
-        </span>
-        <button className="btn" disabled={!support.ok} title={support.ok ? "Stop the live video; still pictures stay" : support.message} onClick={() => setPaused((p) => !p)}>
-          {paused ? "Resume live wall" : "Pause live wall"}
-        </button>
-        <ViewSwitch
-          view="wall"
-          focusDisabled={!ready.length}
-          onChange={() => {
-            const target = pickFocus(readLast(), ready);
-            if (target) navigate(`/screen/${encodeURIComponent(target)}`);
-          }}
-        />
-      </PageHead>
+      {fs.on ? <ScreenBar>{controls}</ScreenBar> : <PageHead title="Screen">{controls}</PageHead>}
       <ErrorLine text={error} />
       {!support.ok && <p className="mb-3 max-w-[75ch] text-muted">The wall shows still pictures that refresh every {tiles.snapshotSeconds} seconds. {support.message}</p>}
-      <div ref={box} data-testid="wall-box" className={`${grid.scroll ? "overflow-y-auto" : "overflow-hidden"}`} style={{ height: "calc(100dvh - 11rem)", minHeight: "20rem" }}>
+      <div ref={box} data-testid="wall-box" className={`${grid.scroll ? "overflow-y-auto" : "overflow-hidden"}`} style={{ height: fs.on ? "calc(100dvh - 1rem)" : "calc(100dvh - 11rem)", minHeight: "20rem" }}>
         {data && !phones.length ? (
           <p className="rounded-lg border border-dashed border-line bg-panel p-6 text-muted">No phones found. Plug one in and it appears here within a few seconds.</p>
         ) : (

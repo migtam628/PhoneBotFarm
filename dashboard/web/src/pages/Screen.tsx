@@ -9,7 +9,10 @@ import { keyMsg, pasteMsg, syncMsg, textMsg, wakeMsg, type SkipReason, type Stre
 import { skipReasonText, syncSummary } from "../stream/sync";
 import { readUnticked, saveUnticked } from "../syncTicks";
 import ViewSwitch from "../components/ViewSwitch";
-import { writeLast, writeView } from "../screenView";
+import { neighbor, writeLast, writeView } from "../screenView";
+import ScreenBar from "../components/ScreenBar";
+import { useFullScreenState } from "../components/useFullScreen";
+import { useScreenShortcuts } from "../components/useScreenShortcuts";
 import {
   Battery,
   Dot,
@@ -323,7 +326,41 @@ function StripTile({ phone, ticked, onTick, skip, tiles, enabled }: { phone: Pho
 }
 
 /** Live view: video from the phone over a WebSocket, input straight back. */
-function FocusView({ serial, phones, current }: { serial: string; phones: Phone[]; current: Phone }) {
+/** The full-screen layout's phone chooser: a vertical strip of snapshots down the left edge. */
+function Filmstrip({ phones, serial }: { phones: Phone[]; serial: string }) {
+  const [stamp, setStamp] = useState(() => Math.floor(Date.now() / 30000));
+  useEffect(() => {
+    const t = window.setInterval(() => !document.hidden && setStamp(Math.floor(Date.now() / 30000)), 10000);
+    return () => window.clearInterval(t);
+  }, []);
+  return (
+    <nav aria-label="Choose a phone" className="flex w-[5.5rem] shrink-0 flex-col gap-2 overflow-y-auto pr-1">
+      {phones.map((p) => {
+        const ready = p.state === "device";
+        const here = p.serial === serial;
+        return (
+          <button
+            key={p.serial}
+            disabled={!ready}
+            aria-current={here ? "true" : undefined}
+            aria-label={`Open ${phoneName(p)}`}
+            title={ready ? phoneName(p) : `${phoneName(p)}: ${p.hint}`}
+            onClick={() => navigate(`/screen/${encodeURIComponent(p.serial)}`)}
+            className={`shrink-0 rounded-lg border-2 bg-ink p-0.5 disabled:opacity-40 ${here ? "border-cobalt" : "border-ink hover:border-line"}`}
+          >
+            <span className="relative block aspect-[9/19.5] overflow-hidden rounded-md bg-[#26354b]">
+              {ready && <img src={`/api/phones/${encodeURIComponent(p.serial)}/thumb.jpg?max_age=25&t=${stamp}`} alt="" loading="lazy" className="size-full object-cover" />}
+              <span className="absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/80 to-transparent px-1 pt-3 pb-0.5 text-left text-[0.7rem] leading-tight font-semibold text-white">{phoneName(p)}</span>
+            </span>
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
+function FocusView({ serial, phones, current, toolsOpen }: { serial: string; phones: Phone[]; current: Phone; toolsOpen: boolean }) {
+  const fs = useFullScreenState();
   const player = useRef<StreamHandle | null>(null);
   const everLive = useRef(false);
   const visible = useTabVisible();
@@ -405,10 +442,14 @@ function FocusView({ serial, phones, current }: { serial: string; phones: Phone[
   const landscape = shape ? shape.w > shape.h : false;
   const skippedBy = new Map((report?.skipped ?? []).map((k) => [k.serial, k.reason]));
   return (
-    <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
-      <div className={`mx-auto w-full shrink-0 ${landscape ? "max-w-[44rem]" : "max-w-[24rem]"}`}>
-        <div className="rounded-[2rem] border-[4px] border-ink bg-ink p-2.5 shadow-xl">
-          <div className="relative overflow-hidden rounded-[1.4rem] bg-[#26354b]" style={{ aspectRatio: shape ? `${shape.w} / ${shape.h}` : "9 / 19.5" }}>
+    <div className={fs.on ? "flex h-[calc(100dvh-1rem)] gap-3" : "flex flex-col gap-6 lg:flex-row lg:items-start"}>
+      {fs.on && <Filmstrip phones={phones} serial={serial} />}
+      <div className={fs.on ? "flex min-w-0 flex-1 flex-col items-center justify-center" : `mx-auto w-full shrink-0 ${landscape ? "max-w-[44rem]" : "max-w-[24rem]"}`}>
+        <div className="max-w-full rounded-[2rem] border-[4px] border-ink bg-ink p-2.5 shadow-xl">
+          <div
+            className="relative max-w-full overflow-hidden rounded-[1.4rem] bg-[#26354b]"
+            style={{ aspectRatio: shape ? `${shape.w} / ${shape.h}` : "9 / 19.5", ...(fs.on ? { height: "calc(100dvh - 11rem)" } : {}) }}
+          >
             <StreamCanvas
               serial={serial}
               profile="focus"
@@ -445,7 +486,7 @@ function FocusView({ serial, phones, current }: { serial: string; phones: Phone[
         </div>
       </div>
 
-      <div className="grid flex-1 gap-5">
+      <div className={fs.on ? `grid w-[22rem] shrink-0 content-start gap-5 overflow-y-auto pr-1 ${toolsOpen ? "" : "hidden"}` : "grid flex-1 gap-5"}>
         <div className="rounded-lg border border-line bg-panel p-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -542,44 +583,69 @@ export default function ScreenPage({ serial }: { serial: string }) {
     if (serial) writeLast(serial);
   }, [serial]);
 
+  const fs = useFullScreenState();
+  const [toolsOpen, setToolsOpen] = useState(true);
+  const readySerials = ready.map((p) => p.serial);
+  const go = (target: string | null) => target && navigate(`/screen/${encodeURIComponent(target)}`);
+  useScreenShortcuts({
+    wall: () => {
+      writeView("wall");
+      navigate("/screen");
+    },
+    fullscreen: fs.toggle,
+    prev: () => go(neighbor(readySerials, serial, -1)),
+    next: () => go(neighbor(readySerials, serial, 1)),
+  });
+
+  const controls = (
+    <>
+      {current && (
+        <span className="flex items-center gap-3 text-[0.95rem]">
+          {fs.on && <span className="font-semibold">{phoneName(current)}</span>}
+          <Battery level={current.battery} />
+          <Temp value={current.temp} level={current.temp_level} />
+          <span className="text-muted">{current.model}</span>
+        </span>
+      )}
+      {fs.on && current?.state === "device" && (
+        <button className="btn" onClick={() => setToolsOpen((o) => !o)} aria-pressed={toolsOpen}>
+          {toolsOpen ? "Hide tools" : "Show tools"}
+        </button>
+      )}
+      <button className="btn" onClick={fs.toggle} title="Ctrl+Alt+F">
+        {fs.on ? "Exit full screen" : "Full screen"}
+      </button>
+      <ViewSwitch
+        view="focus"
+        onChange={() => {
+          writeView("wall");
+          navigate("/screen");
+        }}
+      />
+    </>
+  );
+
   return (
     <div>
-      <PageHead title={current ? `${phoneName(current)} screen` : "Screen"}>
-        <ViewSwitch
-          view="focus"
-          focusDisabled={false}
-          onChange={() => {
-            writeView("wall");
-            navigate("/screen");
-          }}
-        />
-        {current && (
-          <span className="flex items-center gap-3 text-[0.95rem]">
-            <Battery level={current.battery} />
-            <Temp value={current.temp} level={current.temp_level} />
-            <span className="text-muted">{current.model}</span>
-          </span>
-        )}
-      </PageHead>
-      <nav
-        className="-mx-1 mb-5 flex gap-2 overflow-x-auto px-1 pb-1"
-        aria-label="Choose a phone"
-      >
-        {phones.map((p) => (
-          <button
-            key={p.serial}
-            disabled={p.state !== "device"}
-            onClick={() => navigate(`/screen/${encodeURIComponent(p.serial)}`)}
-            className={`flex shrink-0 items-center gap-2 rounded-md border-2 px-2 py-1.5 disabled:opacity-40 ${p.serial === serial ? "border-cobalt bg-white" : "border-transparent hover:border-line"}`}
-            aria-current={p.serial === serial ? "true" : undefined}
-          >
-            <Dot color={stateColor(p)} className="size-2" />
-            <Tape phone={p} size="sm" />
-          </button>
-        ))}
-      </nav>
+      {fs.on ? <ScreenBar>{controls}</ScreenBar> : <PageHead title={current ? `${phoneName(current)} screen` : "Screen"}>{controls}</PageHead>}
+      {!(fs.on && current?.state === "device") && (
+        <nav className="-mx-1 mb-5 flex gap-2 overflow-x-auto px-1 pb-1" aria-label="Choose a phone">
+          {phones.map((p) => (
+            <button
+              key={p.serial}
+              disabled={p.state !== "device"}
+              onClick={() => navigate(`/screen/${encodeURIComponent(p.serial)}`)}
+              className={`flex shrink-0 items-center gap-2 rounded-md border-2 px-2 py-1.5 disabled:opacity-40 ${p.serial === serial ? "border-cobalt bg-white" : "border-transparent hover:border-line"}`}
+              aria-current={p.serial === serial ? "true" : undefined}
+            >
+              <Dot color={stateColor(p)} className="size-2" />
+              <Tape phone={p} size="sm" />
+            </button>
+          ))}
+        </nav>
+      )}
       {current?.state === "device" ? (
-        <FocusView key={serial} serial={serial} phones={phones} current={current} />
+        <FocusView key={serial} serial={serial} phones={phones} current={current} toolsOpen={toolsOpen} />
       ) : (
         <p className="rounded-lg border border-dashed border-line bg-panel p-6 text-muted">
           {data && !ready.length

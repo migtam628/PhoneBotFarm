@@ -5,6 +5,7 @@ import Login from "./pages/Login";
 import PhonesPage from "./pages/Phones";
 import ScreenPage from "./pages/Screen";
 import WallView from "./pages/Wall";
+import { FullScreenProvider, useFullScreen } from "./components/useFullScreen";
 import { readLast, readView, screenTarget } from "./screenView";
 import JobsPage from "./pages/Jobs";
 import HealthPage from "./pages/Health";
@@ -75,6 +76,9 @@ function Shell({ session, onSignOut }: { session: Session; onSignOut: () => void
   let page: ReactNode;
   const screenSerial = section === "/screen" ? decodeURIComponent(path.split("/")[2] ?? "") : "";
   const wall = section === "/screen" && !screenSerial;
+  const fullState = useFullScreen();
+  // Only the Screen pages have a full-screen layout; the other pages keep the sidebar in a full window.
+  const fs = { on: fullState.on && section === "/screen", toggle: fullState.toggle };
   if (section === "/screen") page = screenSerial ? <ScreenPage serial={screenSerial} /> : <WallView />;
   else if (section === "/apps") page = <AppsPage />;
   else if (section === "/tests") page = <TestsPage runId={decodeURIComponent(path.split("/")[2] ?? "")} />;
@@ -85,8 +89,9 @@ function Shell({ session, onSignOut }: { session: Session; onSignOut: () => void
   else page = <PhonesPage />;
 
   return (
-    <div className="min-h-screen md:grid md:grid-cols-[13.5rem_1fr]">
-      <aside className="hidden border-r border-line md:flex md:flex-col md:gap-6 md:px-4 md:py-6">
+    <FullScreenProvider value={fs}>
+    <div className={fs.on ? "min-h-screen" : "min-h-screen md:grid md:grid-cols-[13.5rem_1fr]"}>
+      <aside className={`border-r border-line ${fs.on ? "hidden" : "hidden md:flex md:flex-col md:gap-6 md:px-4 md:py-6"}`}>
         <div className="flex items-center gap-2 px-1">
           <span className="tape text-xl">PF</span>
           <span className="text-lg leading-tight font-semibold">Phone farm</span>
@@ -103,13 +108,14 @@ function Shell({ session, onSignOut }: { session: Session; onSignOut: () => void
           <p className="mt-1">Dashboard {session.version}</p>
         </div>
       </aside>
-      <main className={`mx-auto w-full px-4 pt-5 pb-28 sm:px-6 md:py-8 ${wall ? "" : "max-w-[1180px]"}`}>{page}</main>
-      <nav className="fixed inset-x-0 bottom-0 z-30 flex border-t border-line bg-panel/95 backdrop-blur md:hidden" aria-label="Main">
+      <main className={fs.on ? "w-full p-2" : `mx-auto w-full px-4 pt-5 pb-28 sm:px-6 md:py-8 ${wall ? "" : "max-w-[1180px]"}`}>{page}</main>
+      <nav className={`fixed inset-x-0 bottom-0 z-30 border-t border-line bg-panel/95 backdrop-blur md:hidden ${fs.on ? "hidden" : "flex"}`} aria-label="Main">
         {NAV.filter((n) => !n.desktopOnly).map((n) => (
           <NavLink key={n.to} {...n} active={n.to === section} compact />
         ))}
       </nav>
     </div>
+    </FullScreenProvider>
   );
 }
 
