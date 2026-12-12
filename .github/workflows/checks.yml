@@ -194,6 +194,19 @@ jobs:
           pf-status || true
           sudo systemctl start pf-health.service && sleep 2 && systemctl status pf-health.service --no-pager | head -5 || true
 
+      - name: A re-run keeps the dashboard port
+        run: |
+          ./install.sh -y --no-upgrade --no-tailscale --no-stf --no-maestro --no-reboot --dashboard-port 8090 | tee port1.log
+          grep -q "Dashboard running on port 8090" port1.log
+          for i in $(seq 30); do curl -fs localhost:8090/api/session >/dev/null && break; sleep 1; done
+          curl -fs localhost:8090/api/session >/dev/null
+          ./install.sh -y --no-upgrade --no-tailscale --no-stf --no-maestro --no-reboot | tee port2.log
+          grep -q "Dashboard running on port 8090" port2.log
+          for i in $(seq 30); do curl -fs localhost:8090/api/session >/dev/null && break; sleep 1; done
+          curl -fs localhost:8090/api/session >/dev/null
+          if curl -fs -m 2 localhost:8080/api/session >/dev/null; then echo "the dashboard is still on 8080"; exit 1; fi
+          sudo grep -q -- '--port 8090' /etc/systemd/system/pf-dashboard.service
+
       - name: Logs if something failed
         if: failure()
         run: |
