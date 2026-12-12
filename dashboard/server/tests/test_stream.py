@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from app import auth
+from conftest import many_phones
 from app.config import settings
 from app.main import app
 from app.services import scrcpy_proto as proto
@@ -254,9 +255,14 @@ def test_version_mismatch_is_plain_error(stream_lab, lab, monkeypatch):
     run(body)
 
 
+def cap(wall=None, focus=4):
+    """What session_cap answers in a test; None is no limit."""
+    return lambda profile: wall if profile == "wall" else focus
+
+
 def test_limits(stream_lab, monkeypatch):
     P1, P2, P3, _ = stream_lab
-    monkeypatch.setattr(stream, "MAX_SESSIONS", {"wall": 2, "focus": 1})
+    monkeypatch.setattr(stream, "session_cap", cap(wall=2, focus=1))
 
     async def body():
         await stream.attach(P1, "wall")
@@ -269,6 +275,39 @@ def test_limits(stream_lab, monkeypatch):
             await stream.attach(P2, "focus")
         assert e.value.reason == "limit"
         await stream.attach(P1, "wall")                            # joining a session that exists never counts
+    run(body)
+
+
+def test_wall_has_no_cap_by_default(stream_lab):
+    serials = many_phones(14)
+
+    async def body():
+        for s in serials:
+            await stream.attach(s, "wall")                         # the old wall stopped at 10
+        for s in serials[:4]:
+            await stream.attach(s, "focus")                        # and the old full-size stopped at 2
+        assert len(stream.sessions()) == 18
+    run(body)
+
+
+def test_session_cap_reads_the_settings(lab):
+    from app.config import write_conf
+    assert stream.session_cap("wall") is None and stream.session_cap("focus") == 4
+    write_conf({"PF_WALL_MAX": "7", "PF_FOCUS_MAX": "0"})
+    try:
+        assert stream.session_cap("wall") == 7 and stream.session_cap("focus") is None
+    finally:
+        write_conf({"PF_WALL_MAX": "0", "PF_FOCUS_MAX": "4"})
+
+
+def test_sync_follows_more_than_32_phones(stream_lab):
+    serials = many_phones(40)
+
+    async def body():
+        leader = await main_screen(serials[0])
+        await leader.send({"t": "sync", "serials": serials[1:]})
+        ev = (await until(leader, lambda i: is_sync(i) and len(i["active"]) == 39, timeout=60))[-1]
+        assert ev["skipped"] == []
     run(body)
 
 
@@ -717,7 +756,7 @@ def test_sync_reports_a_warm_phone_and_takes_it_when_sync_is_sent_again(stream_l
 
 def test_sync_over_the_wall_limit_is_reported(stream_lab, monkeypatch):
     P1, P2, P3, P4 = stream_lab
-    monkeypatch.setattr(stream, "MAX_SESSIONS", {"wall": 2, "focus": 2})
+    monkeypatch.setattr(stream, "session_cap", cap(wall=2, focus=2))
 
     async def body():
         leader = await main_screen(P1)
@@ -1021,7 +1060,7 @@ def test_ws_a_busy_phone_is_a_closed_event_not_a_crash(client, stream_lab, lab):
 
 
 def test_ws_over_the_limit_is_4429_with_the_reason_first(client, stream_lab, monkeypatch):
-    monkeypatch.setattr(stream, "MAX_SESSIONS", {"wall": 0, "focus": 2})
+    monkeypatch.setattr(stream, "session_cap", cap(wall=0, focus=2))
     with client.websocket_connect(ws_url(stream_lab[0], "wall"), headers=SAME_ORIGIN) as ws:
         ev = recv(ws)
         assert ev["t"] == "closed" and ev["reason"] == "limit"

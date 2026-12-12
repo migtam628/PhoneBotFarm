@@ -137,8 +137,8 @@ def get_settings() -> dict:
 
 
 def set_settings(parallel: int, timeout_minutes: int) -> dict:
-    if not 1 <= parallel <= 10:
-        raise TestsError("Run 1 to 10 phones at a time.")
+    if parallel < 1:
+        raise TestsError("Run at least 1 phone at a time.")
     if not 5 <= timeout_minutes <= 240:
         raise TestsError("The time limit can be 5 to 240 minutes.")
     RUNS_DIR.mkdir(parents=True, exist_ok=True)

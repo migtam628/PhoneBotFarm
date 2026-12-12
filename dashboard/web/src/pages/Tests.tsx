@@ -405,7 +405,6 @@ function SettingsBox({
             className="field"
             type="number"
             min={1}
-            max={10}
             value={parallel}
             onChange={(e) => setParallel(e.target.value)}
           />

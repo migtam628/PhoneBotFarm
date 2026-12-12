@@ -138,6 +138,8 @@ class Settings:
     temp_unplug: float
     alert_url: str
     adb: str
+    wall_max: int = 0      # live wall streams at once; 0 means no limit
+    focus_max: int = 4     # full-size streams at once; 0 means no limit
 
     @property
     def phones_csv(self) -> Path:
@@ -173,6 +175,8 @@ def settings() -> Settings:
         temp_unplug=_num(c.get("PF_TEMP_UNPLUG"), 45),
         alert_url=c.get("ALERT_URL", ""),
         adb=adb,
+        wall_max=max(0, int(_num(c.get("PF_WALL_MAX"), 0))),
+        focus_max=max(0, int(_num(c.get("PF_FOCUS_MAX"), 4))),
     )
 
 

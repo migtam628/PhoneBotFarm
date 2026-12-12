@@ -278,6 +278,10 @@ def test_bad_input(client, lab):
     assert client.put("/api/tests/settings", json={"parallel": 3, "timeout_minutes": 2}).status_code == 400
     assert client.put("/api/tests/settings", json={"parallel": 3, "timeout_minutes": 20}).json() == {
         "parallel": 3, "timeout_minutes": 20}
+    # No fixed ceiling: a bigger lab runs as many phones at a time as its host has memory for.
+    assert client.put("/api/tests/settings", json={"parallel": 25, "timeout_minutes": 20}).json() == {
+        "parallel": 25, "timeout_minutes": 20}
+    client.put("/api/tests/settings", json={"parallel": 3, "timeout_minutes": 20})
     assert client.get("/api/tests/runs/20260101-000000-abcd").status_code == 404
     assert client.get("/api/tests/runs/../../etc").status_code == 404
 
