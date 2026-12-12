@@ -19,6 +19,14 @@ export function pickFocus(last: string | null, ready: string[]): string | null {
   return ready[0] ?? null;
 }
 
+/** The phone before (-1) or after (+1) `current` among the ready phones, wrapping around. */
+export function neighbor(ready: string[], current: string, step: 1 | -1): string | null {
+  if (!ready.length) return null;
+  const i = ready.indexOf(current);
+  if (i < 0) return step === 1 ? ready[0] : ready[ready.length - 1];
+  return ready[(i + step + ready.length) % ready.length];
+}
+
 export function readView(): ScreenView {
   try {
     return parseView(localStorage.getItem(VIEW_KEY));

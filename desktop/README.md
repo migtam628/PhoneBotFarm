@@ -9,6 +9,7 @@ What it does, the same as the Swift app:
 - shows in the menu bar whether the dashboard is running, and on which port (it reads the port from the installer's
   boot-service definition, so a custom `--dashboard-port` works)
 - **Open dashboard** shows the dashboard in a window of its own
+- **Full screen** puts the dashboard window into full screen (and **Exit full screen** takes it out), opening the window first if it is closed. The page sees the window fill the screen and turns on its full-screen layout by itself; the page cannot call the app, so nothing about full screen goes through the app's commands. The green button on the window does the same thing
 - **Restart dashboard…** (asks for your Mac password in macOS's own dialog), **Show log**, and
   **Update PhoneBotFarm…** (runs the one-line installer in Terminal)
 
@@ -35,6 +36,8 @@ folder belongs to root). A build made on your own Mac has no download quarantine
 **What to check:** open the dashboard from the menu-bar icon, go to a phone's Screen page, click **Copy diagnostics**
 and look at the "Page:" and "Browser video support:" lines. `Page: secure` and `WebCodecs yes` mean the fast video
 engine works inside the app's window; otherwise the page falls back to the compatibility engine on its own.
+
+Then try **Full screen** from the menu-bar icon (or the green button on the window): the sidebar should go away, the Wall should fill the window, and the bar at the top should slide away after 3 seconds. Ctrl+Alt+1, +2, +F, +[ and +] switch views, the full-screen layout and phones (Control, not Command, and Option). If the layout does not turn on by itself when the green button makes the window full screen, say so: the page decides by comparing the window to the screen.
 
 ## Layout
 

@@ -26,6 +26,7 @@ const POLL_EVERY: Duration = Duration::from_secs(5);
 struct Rows {
     status: MenuItem<Wry>,
     open: MenuItem<Wry>,
+    full_screen: MenuItem<Wry>,
     restart: MenuItem<Wry>,
     log: MenuItem<Wry>,
     setup: MenuItem<Wry>,
@@ -55,11 +56,13 @@ fn read_state() -> pf::DashboardState {
     )
 }
 
-fn apply(rows: &Rows, tray: &TrayIcon<Wry>, state: pf::DashboardState) {
+fn apply(app: &AppHandle, rows: &Rows, tray: &TrayIcon<Wry>, state: pf::DashboardState) {
     let model = pf::menu_model(state);
     let can_manage = cfg!(target_os = "macos"); // restarting and updating are done with macOS tools
     let _ = rows.status.set_text(&model.status);
     let _ = rows.open.set_enabled(model.can_open);
+    let _ = rows.full_screen.set_enabled(model.full_screen_enabled);
+    label_full_screen(app, rows);
     let _ = rows.restart.set_enabled(model.can_restart && can_manage);
     let _ = rows.setup.set_enabled(can_manage);
     let _ = rows.setup.set_text(model.setup_title);
@@ -74,6 +77,19 @@ fn apply(rows: &Rows, tray: &TrayIcon<Wry>, state: pf::DashboardState) {
     if let Ok(image) = Image::from_bytes(bytes) {
         let _ = tray.set_icon_templated(Some(image));
     }
+}
+
+/// Names the row for what it will do: the window may have been put in or out of full screen by its own green button.
+fn label_full_screen(app: &AppHandle, rows: &Rows) {
+    let on = app
+        .get_webview_window("dashboard")
+        .and_then(|window| window.is_fullscreen().ok())
+        .unwrap_or(false);
+    let _ = rows.full_screen.set_text(if on {
+        "Exit full screen"
+    } else {
+        "Full screen"
+    });
 }
 
 fn alert(app: &AppHandle, title: &str, detail: &str) {
@@ -101,7 +117,7 @@ fn follow_port(app: &AppHandle, port: u16) {
     }
 }
 
-fn open_dashboard(app: &AppHandle, shared: &Arc<Shared>, port: u16) {
+fn open_dashboard(app: &AppHandle, shared: &Arc<Shared>, port: u16, full_screen: bool) {
     if let Some(window) = app.get_webview_window("dashboard") {
         follow_port(app, port);
         let _ = window.show();
@@ -124,6 +140,7 @@ fn open_dashboard(app: &AppHandle, shared: &Arc<Shared>, port: u16) {
         .title("PhoneBotFarm")
         .inner_size(1360.0, 860.0)
         .min_inner_size(480.0, 600.0)
+        .fullscreen(full_screen)
         // The dashboard's own address, on whatever port it is on now (not the port it had when the window opened).
         .on_navigation(move |to| pf::allows_navigation(to, shared.state.lock().unwrap().port()))
         .build();
@@ -134,6 +151,21 @@ fn open_dashboard(app: &AppHandle, shared: &Arc<Shared>, port: u16) {
             Err(error) => alert(&app, "The dashboard window didn't open", &error.to_string()),
         }
     });
+}
+
+/// Switches the dashboard window into or out of full screen, opening it in full screen when it is closed. The page
+/// notices the window filling the screen and turns on its full-screen layout by itself (it cannot call this app).
+fn toggle_full_screen(app: &AppHandle, shared: &Arc<Shared>, port: u16) {
+    if let Some(window) = app.get_webview_window("dashboard") {
+        let on = window.is_fullscreen().unwrap_or(false);
+        follow_port(app, port);
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_fullscreen(!on);
+        let _ = window.set_focus();
+        return;
+    }
+    open_dashboard(app, shared, port, true);
 }
 
 #[cfg(target_os = "macos")]
@@ -193,6 +225,13 @@ pub fn run() {
             let rows = Arc::new(Rows {
                 status: MenuItem::with_id(app, "status", "Checking…", false, None::<&str>)?,
                 open: MenuItem::with_id(app, "open", "Open dashboard", false, Some("CmdOrCtrl+O"))?,
+                full_screen: MenuItem::with_id(
+                    app,
+                    "fullscreen",
+                    "Full screen",
+                    false,
+                    None::<&str>,
+                )?,
                 restart: MenuItem::with_id(
                     app,
                     "restart",
@@ -210,6 +249,7 @@ pub fn run() {
                 &[
                     &rows.status,
                     &rows.open,
+                    &rows.full_screen,
                     &PredefinedMenuItem::separator(app)?,
                     &rows.restart,
                     &rows.log,
@@ -222,6 +262,7 @@ pub fn run() {
 
             let on_click = for_setup.clone();
             let handle = app.handle().clone();
+            let rows_for_menu = rows.clone();
             let tray = TrayIconBuilder::with_id("main")
                 .icon_templated(Image::from_bytes(TRAY_DOWN)?)
                 .tooltip("PhoneBotFarm")
@@ -231,7 +272,14 @@ pub fn run() {
                     "open" => {
                         let state = *on_click.state.lock().unwrap();
                         if let pf::DashboardState::Running { port } = state {
-                            open_dashboard(app, &on_click, port);
+                            open_dashboard(app, &on_click, port, false);
+                        }
+                    }
+                    "fullscreen" => {
+                        let state = *on_click.state.lock().unwrap();
+                        if let pf::DashboardState::Running { port } = state {
+                            toggle_full_screen(app, &on_click, port);
+                            label_full_screen(app, &rows_for_menu);
                         }
                     }
                     #[cfg(target_os = "macos")]
@@ -251,7 +299,7 @@ pub fn run() {
             std::thread::spawn(move || loop {
                 let state = read_state();
                 *watcher.state.lock().unwrap() = state;
-                apply(&rows, &tray, state);
+                apply(&handle, &rows, &tray, state);
                 if let pf::DashboardState::Running { port } = state {
                     follow_port(&handle, port);
                 }

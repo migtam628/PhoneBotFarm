@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseView, pickFocus, screenTarget } from "../src/screenView.ts";
+import { neighbor, parseView, pickFocus, screenTarget } from "../src/screenView.ts";
 
 test("only an explicit focus is remembered as focus; anything else is the wall", () => {
   assert.equal(parseView("focus"), "focus");
@@ -23,4 +23,19 @@ test("switching to focus picks the phone last in focus if it is still ready, els
   assert.equal(pickFocus("Z", ["A", "B"]), "A");
   assert.equal(pickFocus(null, ["A", "B"]), "A");
   assert.equal(pickFocus("A", []), null);
+});
+
+test("previous and next phone wrap around the ready phones", () => {
+  const ready = ["A", "B", "C"];
+  assert.equal(neighbor(ready, "A", 1), "B");
+  assert.equal(neighbor(ready, "C", 1), "A");
+  assert.equal(neighbor(ready, "A", -1), "C");
+  assert.equal(neighbor(ready, "B", -1), "A");
+});
+
+test("from a phone that is not in the list, next is the first and previous the last; an empty list has none", () => {
+  assert.equal(neighbor(["A", "B"], "Z", 1), "A");
+  assert.equal(neighbor(["A", "B"], "Z", -1), "B");
+  assert.equal(neighbor([], "A", 1), null);
+  assert.equal(neighbor(["A"], "A", 1), "A");
 });
