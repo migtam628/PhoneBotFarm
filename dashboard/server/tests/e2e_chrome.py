@@ -559,6 +559,45 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
                     c.close()
             check("narrow windows: tools start hidden at 900 px, and below 768 px there is no full-screen layout", narrow_windows_keep_the_phone_usable)
 
+            def full_screen_phone_keeps_its_shape_and_the_space_it_has():
+                # The box around the phone's picture gets an explicit width in the full-screen layout: a browser that does not
+                # work a width out from the height alone (Safari) squeezed it to a thin bar. Chrome would not show that, so this
+                # checks what Chrome can: the box keeps the phone's shape when the space beside it is tight, and fills the height when it is not.
+                def measure(width: int, height: int):
+                    c = browser.new_context(viewport={"width": width, "height": height}, screen={"width": width, "height": height})
+                    try:
+                        pg = c.new_page()
+                        pg.goto(base + "/")
+                        pg.locator('input[type="password"]').fill(PASSWORD)
+                        pg.get_by_role("button", name="Sign in").click()
+                        pg.goto(f"{base}/screen/{P1}")
+                        pg.get_by_role("toolbar", name="Screen controls").wait_for(timeout=15000)
+                        canvas = pg.locator(FOCUS)
+                        canvas.wait_for(timeout=15000)
+                        until(lambda: any(n >= 8 for n in painted(pg, FOCUS)), "the focus canvas to paint", 15)
+                        if not pg.get_by_text("Control all phones").is_visible():
+                            pg.mouse.move(400, 400)
+                            pg.mouse.move(410, 410)
+                            pg.get_by_role("button", name="Show tools").click()
+                            until(lambda: pg.get_by_text("Control all phones").is_visible(), "the tools panel to open", 3, 0.1)
+                        until(lambda: canvas.bounding_box() is not None and canvas.bounding_box()["width"] > 1, "the picture box to have a width", 5, 0.1)
+                        box = canvas.bounding_box()
+                        # the phone's real shape is what the page itself set on the box
+                        a, b = pg.evaluate("(sel) => document.querySelector(sel).closest('[style*=\"aspect-ratio\"]').style.aspectRatio", FOCUS).split("/")
+                        return box, float(a) / float(b), width, height
+                    finally:
+                        c.close()
+                box, want, w, h = measure(900, 1400)            # tools open beside a tall phone: the stage is narrower than the phone is tall
+                got = box["width"] / box["height"]
+                assert abs(got - want) / want < 0.02, f"the phone's box is {box['width']:.0f} x {box['height']:.0f} px (shape {got:.3f}), the phone's shape is {want:.3f}"
+                assert box["width"] > 150, f"the phone is only {box['width']:.0f} px wide"
+                box, want, w, h = measure(1400, 900)            # room to spare: the phone fills the height that is left under the controls
+                got = box["width"] / box["height"]
+                assert abs(got - want) / want < 0.02, f"the phone's box is {box['width']:.0f} x {box['height']:.0f} px (shape {got:.3f}), the phone's shape is {want:.3f}"
+                assert abs(box["height"] - (h - 176)) <= 3, f"the phone is {box['height']:.0f} px tall in a {h} px window, expected {h - 176}"
+                return f"{box['width']:.0f} x {box['height']:.0f} px in 1400 x 900"
+            check("full screen: the phone's box keeps the phone's shape when space is tight and fills the height when it is not", full_screen_phone_keeps_its_shape_and_the_space_it_has)
+
             def shortcuts_switch_views():
                 page.goto(base + "/screen")
                 until(lambda: page.locator("[data-live-serial]").count() == 4, "the wall tiles", 15, 0.3)

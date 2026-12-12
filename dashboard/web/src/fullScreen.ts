@@ -25,6 +25,24 @@ export function toolsOpenByDefault(innerWidth: number): boolean {
   return innerWidth >= 1100;
 }
 
+/** Height the full-screen Focus keeps for what is not the phone: the controls bar, and the buttons, the figures line and
+ * Copy diagnostics under the picture. */
+const RESERVED_HEIGHT = "11rem";
+/** The bezel around the picture: 2 x 0.625rem of padding and 2 x 4px of border (the markup in Screen.tsx). */
+const BEZEL = "1.25rem + 8px";
+/** The shape of an ordinary phone, used until the stream says what the real one is. */
+const ORDINARY_SHAPE = 9 / 19.5;
+
+/** The width of the bezel round the phone's picture in the full-screen Focus: as wide as the height left under the controls
+ * asks for at the phone's shape, but never wider than the space it is in. The width is spelled out because a browser that
+ * works a box's width out from its height alone (Safari does not) squeezes a box with only a height and a shape to nothing.
+ * The picture inside takes this width and gets its height from the shape, so it keeps its shape in tight space too. */
+export function fullScreenPhoneWidth(shape: { w: number; h: number } | null): string {
+  const known = shape !== null && Number.isFinite(shape.w) && Number.isFinite(shape.h) && shape.w > 0 && shape.h > 0;
+  const ratio = known ? shape.w / shape.h : ORDINARY_SHAPE;
+  return `min(calc((100dvh - ${RESERVED_HEIGHT}) * ${Number(ratio.toFixed(4))} + ${BEZEL}), 100%)`;
+}
+
 export function isFullScreenLayout(e: FullScreenEnv): boolean {
   if (e.innerWidth > 0 && e.innerWidth < MIN_FULL_SCREEN_WIDTH) return false;
   if (e.fullscreenElement || e.displayModeFullscreen || e.manual) return true;
