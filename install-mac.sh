@@ -4,7 +4,8 @@
 # Sets up a Mac (a Mac mini works well) as the host for the 10-phone test lab:
 #   adb from Google, Python automation env, pf-* commands, the PhoneBotFarm dashboard
 #   (port 8080, starts at boot without anyone logged in), Maestro for UI tests,
-#   no-sleep power settings, and Tailscale.
+#   no-sleep power settings, Tailscale, and a menu-bar app (PhoneBotFarm.app) that shows whether the
+#   dashboard is running and opens, restarts and updates it.
 # The Linux installer (install.sh) also sets up STF; on macOS the dashboard's Screen
 # page does that job.
 #
@@ -20,6 +21,8 @@ set -Eeo pipefail
 
 REPO_URL="https://github.com/migtam628/PhoneBotFarm.git"
 BRANCH="${PBF_BRANCH:-main}"
+INSTALLER_URL="https://raw.githubusercontent.com/migtam628/PhoneBotFarm/$BRANCH/install-mac.sh"
+APP_PATH="/Applications/PhoneBotFarm.app"
 INSTALL_DIR="/opt/phonebotfarm"
 PT_URL="https://dl.google.com/android/repository/platform-tools-latest-darwin.zip"
 # Maestro (UI tests). Pinned and checked: update all three together, and in install.sh and install.ps1.
@@ -47,11 +50,11 @@ LOG_DIR="/Library/Logs/PhoneBotFarm"
 PLIST="/Library/LaunchDaemons/com.phonebotfarm.dashboard.plist"
 LOG="/tmp/phonebotfarm-install.log"
 
-DO_TAILSCALE=1 DO_DASHBOARD=1 DO_MAESTRO=1 ASSUME_YES=0 DRY_RUN=0
-DASH_PORT=8080 DASH_PASSWORD=${PF_DASHBOARD_PASSWORD:-} DASH_GENERATED=""
+DO_TAILSCALE=1 DO_DASHBOARD=1 DO_MAESTRO=1 DO_APP=1 ASSUME_YES=0 DRY_RUN=0
+DASH_PORT=8080 DASH_PORT_GIVEN=0 DASH_PASSWORD=${PF_DASHBOARD_PASSWORD:-} DASH_GENERATED=""
 PF_USER="" NEW_HOSTNAME="" ALERT_URL_ARG="" EXPECTED=10
 TS_AUTHKEY=${TS_AUTHKEY:-}
-STEP=0 TOTAL=11
+STEP=0 TOTAL=12
 WARNINGS=()
 
 usage() {
@@ -66,7 +69,8 @@ Usage: install-mac.sh [options]
   --hostname NAME      rename this Mac (the guide uses pf-host)
   --no-dashboard       skip the PhoneBotFarm dashboard
   --no-maestro         skip Java and Maestro (UI test runs)
-  --dashboard-port N   port for the dashboard (default 8080)
+  --no-app             skip the menu-bar app (PhoneBotFarm.app in Applications)
+  --dashboard-port N   port for the dashboard (default 8080; a re-run keeps the port it already uses)
   --dashboard-password PW  set the dashboard password without asking (or set PF_DASHBOARD_PASSWORD)
   --no-tailscale       skip Tailscale
   -y, --yes            don't ask any questions
@@ -128,6 +132,12 @@ lan_ip() {
 xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
 # ------------------------------------------------------------------ steps
+# The port the dashboard already runs on, read from its LaunchDaemon; nothing when there isn't one yet.
+plist_port() {
+  [ -r "$PLIST" ] || return 0
+  sed -n 's|.*<string>--port</string><string>\([0-9]\{1,5\}\)</string>.*|\1|p' "$PLIST" | head -n 1
+}
+
 parse_args() {
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -137,7 +147,8 @@ parse_args() {
       --hostname) NEW_HOSTNAME=$2; shift 2 ;;
       --no-dashboard) DO_DASHBOARD=0; shift ;;
       --no-maestro) DO_MAESTRO=0; shift ;;
-      --dashboard-port) DASH_PORT=$2; shift 2 ;;
+      --no-app) DO_APP=0; shift ;;
+      --dashboard-port) DASH_PORT=$2; DASH_PORT_GIVEN=1; shift 2 ;;
       --dashboard-password) DASH_PASSWORD=$2; shift 2 ;;
       --no-tailscale) DO_TAILSCALE=0; shift ;;
       -y|--yes) ASSUME_YES=1; shift ;;
@@ -146,6 +157,8 @@ parse_args() {
       *) usage >&2; die "Unknown option: $1" ;;
     esac
   done
+  # A re-run (the menu-bar app's Update, or the same command typed again) keeps the port the dashboard already uses.
+  if [ "$DASH_PORT_GIVEN" = 0 ]; then kept=$(plist_port); [ -z "$kept" ] || DASH_PORT=$kept; fi
   [[ "$EXPECTED" =~ ^[0-9]+$ ]] || die "--phones needs a number."
   [[ "$DASH_PORT" =~ ^[0-9]+$ ]] && [ "$DASH_PORT" -ge 1 ] && [ "$DASH_PORT" -le 65535 ] || die "--dashboard-port needs a port number."
   [ -z "$DASH_PASSWORD" ] || [ ${#DASH_PASSWORD} -ge 8 ] || die "The dashboard password needs at least 8 characters."
@@ -544,6 +557,36 @@ step_scrcpy() {
   ok "scrcpy server $SCRCPY_VERSION in $STATE_DIR"
 }
 
+step_app() {
+  step "PhoneBotFarm menu-bar app"
+  if [ "$DO_APP" != 1 ]; then info "Skipped (--no-app)"; return; fi
+  local tmp
+  if [ "$DRY_RUN" = 1 ]; then
+    run "$SRC_DIR/mac/app/build.sh" /tmp/phonebotfarm-app "$INSTALLER_URL"
+    root cp -R /tmp/phonebotfarm-app/PhoneBotFarm.app "$APP_PATH"
+    return
+  fi
+  [ -f "$SRC_DIR/mac/app/build.sh" ] || { warn "The menu-bar app's files are missing from $SRC_DIR/mac/app."; return; }
+  # swiftc comes with Apple's command-line tools or with Xcode. `xcode-select -p` only looks; `xcrun` can open an
+  # install window when there are no developer tools, so it is only asked once `xcode-select -p` has found some.
+  if ! xcode-select -p >/dev/null 2>&1 || ! xcrun --find swiftc >/dev/null 2>&1; then
+    warn "The menu-bar app needs Apple's command-line tools to build. Run: xcode-select --install, then run this installer again (or skip the app with --no-app)."
+    return
+  fi
+  tmp=$(mktemp -d /tmp/phonebotfarm-app.XXXXXX)
+  if ! quiet "$SRC_DIR/mac/app/build.sh" "$tmp" "$INSTALLER_URL"; then
+    warn "The menu-bar app didn't build (the dashboard is not affected). Details: $LOG.detail"
+    rm -rf "${tmp:?}"
+    return
+  fi
+  pkill -x PhoneBotFarm >/dev/null 2>&1 || true
+  root rm -rf "${APP_PATH:?}"
+  root cp -R "$tmp/PhoneBotFarm.app" "$APP_PATH"
+  rm -rf "${tmp:?}"
+  ok "Installed $APP_PATH: a menu-bar icon showing whether the dashboard is running"
+  if [ "$ASSUME_YES" != 1 ] && has_tty; then open "$APP_PATH" >/dev/null 2>&1 || true; fi
+}
+
 step_tailscale() {
   step "Tailscale (remote access without opening ports)"
   if [ "$DO_TAILSCALE" != 1 ]; then info "Skipped (--no-tailscale)"; return; fi
@@ -676,6 +719,7 @@ main() {
   step_maestro
   step_dashboard
   step_scrcpy
+  step_app
   step_tailscale
   step_check
   summary
