@@ -16,7 +16,17 @@ export interface FullScreenEnv {
  * always set the Fullscreen API's flag, but the window then fills the screen. */
 const FILL_SLACK = 2;
 
+/** The full-screen layout has up to three columns (phones, the phone, tools): below this window width the normal
+ * layout is better whatever asked for the other, so a narrow window or a phone's browser never gets it. */
+export const MIN_FULL_SCREEN_WIDTH = 768;
+
+/** Whether the Focus tools panel starts open: only when the window is wide enough for the phone beside it. */
+export function toolsOpenByDefault(innerWidth: number): boolean {
+  return innerWidth >= 1100;
+}
+
 export function isFullScreenLayout(e: FullScreenEnv): boolean {
+  if (e.innerWidth > 0 && e.innerWidth < MIN_FULL_SCREEN_WIDTH) return false;
   if (e.fullscreenElement || e.displayModeFullscreen || e.manual) return true;
   if (e.screenWidth <= 0 || e.screenHeight <= 0 || e.innerWidth <= 0 || e.innerHeight <= 0) return false;
   return e.screenWidth - e.innerWidth <= FILL_SLACK && e.screenHeight - e.innerHeight <= FILL_SLACK;

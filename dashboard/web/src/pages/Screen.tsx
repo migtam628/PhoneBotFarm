@@ -12,6 +12,7 @@ import ViewSwitch from "../components/ViewSwitch";
 import { neighbor, writeLast, writeView } from "../screenView";
 import ScreenBar from "../components/ScreenBar";
 import { useFullScreenState } from "../components/useFullScreen";
+import { toolsOpenByDefault } from "../fullScreen";
 import { useScreenShortcuts } from "../components/useScreenShortcuts";
 import {
   Battery,
@@ -425,9 +426,9 @@ function FocusView({ serial, phones, current, toolsOpen }: { serial: string; pho
     player.current?.send(keyMsg("up", code));
   };
 
-  if (fallback)
-    return (
-      <div>
+  if (fallback) {
+    const shots = (
+      <div className={fs.on ? "min-w-0 flex-1 overflow-y-auto" : undefined}>
         <div className="mb-5 flex flex-wrap items-center gap-3 rounded-md border border-line bg-panel px-3 py-2 text-muted">
           <span className="max-w-[70ch]">Live video isn't available: {asSentence(fallback)} Showing screenshots instead.</span>
           <button
@@ -444,6 +445,15 @@ function FocusView({ serial, phones, current, toolsOpen }: { serial: string; pho
         <ShotScreen serial={serial} />
       </div>
     );
+    return fs.on ? (
+      <div className="flex h-[calc(100dvh-1rem)] gap-3">
+        <Filmstrip phones={phones} serial={serial} />
+        {shots}
+      </div>
+    ) : (
+      shots
+    );
+  }
 
   const landscape = shape ? shape.w > shape.h : false;
   const skippedBy = new Map((report?.skipped ?? []).map((k) => [k.serial, k.reason]));
@@ -590,7 +600,7 @@ export default function ScreenPage({ serial }: { serial: string }) {
   }, [serial]);
 
   const fs = useFullScreenState();
-  const [toolsOpen, setToolsOpen] = useState(true);
+  const [toolsOpen, setToolsOpen] = useState(() => toolsOpenByDefault(window.innerWidth));
   const readySerials = ready.map((p) => p.serial);
   const go = (target: string | null) => target && navigate(`/screen/${encodeURIComponent(target)}`);
   useScreenShortcuts({

@@ -528,6 +528,37 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
                     ctx3.close()
             check("a window as big as the screen gets the full-screen layout on the Screen page only", window_that_fills_the_screen_goes_full_screen_by_itself)
 
+            def narrow_windows_keep_the_phone_usable():
+                def signed_in(width: int):
+                    c = browser.new_context(viewport={"width": width, "height": 900}, screen={"width": width, "height": 900})
+                    pg = c.new_page()
+                    pg.goto(base + "/")
+                    pg.locator('input[type="password"]').fill(PASSWORD)
+                    pg.get_by_role("button", name="Sign in").click()
+                    return c, pg
+                c, p4 = signed_in(900)                                   # fills its screen and is wide enough for the layout
+                try:
+                    p4.goto(f"{base}/screen/{P1}")
+                    p4.get_by_role("toolbar", name="Screen controls").wait_for(timeout=15000)
+                    canvas = p4.locator('canvas[aria-label^="Phone screen"]')
+                    canvas.wait_for(timeout=15000)
+                    assert not p4.get_by_text("Control all phones").is_visible(), "the tools panel should start hidden in a 900 px window"
+                    assert canvas.bounding_box()["width"] >= 250, f"the phone is only {canvas.bounding_box()['width']:.0f} px wide"
+                    p4.mouse.move(400, 400)
+                    p4.mouse.move(410, 410)
+                    p4.get_by_role("button", name="Show tools").click()
+                    until(lambda: p4.get_by_text("Control all phones").is_visible(), "the tools panel to open", 3, 0.1)
+                finally:
+                    c.close()
+                c, p5 = signed_in(700)                                   # too narrow: the normal layout, whatever the size of the screen
+                try:
+                    p5.goto(base + "/screen")
+                    p5.get_by_test_id("wall-box").wait_for(timeout=15000)
+                    assert p5.get_by_role("toolbar", name="Screen controls").count() == 0, "a 700 px window got the full-screen layout"
+                finally:
+                    c.close()
+            check("narrow windows: tools start hidden at 900 px, and below 768 px there is no full-screen layout", narrow_windows_keep_the_phone_usable)
+
             def shortcuts_switch_views():
                 page.goto(base + "/screen")
                 until(lambda: page.locator("[data-live-serial]").count() == 4, "the wall tiles", 15, 0.3)
@@ -619,6 +650,17 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
                 for private in (P3, "192.168.7.20", "127.0.0.1", socket.gethostname()):
                     assert private not in report, f"the copied report leaks {private!r}:\n{report}"
                 print("      crash report:\n        " + report.strip().replace("\n", "\n        "))
+                # The screenshot fallback keeps a way to pick another phone in the full-screen layout
+                # (the page may already be in it: a window as big as its screen turns the layout on by itself)
+                nav = page.get_by_role("navigation", name="Main").first
+                pressed = nav.is_visible()
+                if pressed:
+                    page.keyboard.press("Control+Alt+KeyF")
+                until(lambda: not nav.is_visible(), "the full-screen layout", 5, 0.1)
+                strip = page.get_by_role("navigation", name="Choose a phone")
+                until(lambda: strip.is_visible() and strip.get_by_role("button").count() == 4, "the filmstrip beside the screenshot fallback", 5, 0.1)
+                if pressed:
+                    page.keyboard.press("Control+Alt+KeyF")
             check("a phone whose server crashes at start is given up on after 3 tries, with the reason on the page and in the report", a_crashing_phone_is_explained)
 
             # ---- many phones: nothing caps the count, and only some tiles stream live ----

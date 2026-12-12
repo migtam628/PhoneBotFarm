@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isFullScreenLayout, matchShortcut, type FullScreenEnv } from "../src/fullScreen.ts";
+import { isFullScreenLayout, matchShortcut, toolsOpenByDefault, type FullScreenEnv } from "../src/fullScreen.ts";
 
 const window1080: FullScreenEnv = {
   fullscreenElement: false,
@@ -31,6 +31,22 @@ test("a window that fills the screen to within 2 px is full screen (the Mac gree
 
 test("an unmeasured screen is never taken for full screen", () => {
   assert.equal(isFullScreenLayout({ ...window1080, innerWidth: 0, innerHeight: 0, screenWidth: 0, screenHeight: 0 }), false);
+});
+
+test("a window narrower than 768 px never gets the full-screen layout, whatever asks for it", () => {
+  const narrow = { ...window1080, innerWidth: 700, innerHeight: 900 };
+  assert.equal(isFullScreenLayout({ ...narrow, manual: true }), false);
+  assert.equal(isFullScreenLayout({ ...narrow, fullscreenElement: true }), false);
+  assert.equal(isFullScreenLayout({ ...narrow, displayModeFullscreen: true }), false);
+  assert.equal(isFullScreenLayout({ ...narrow, screenWidth: 700, screenHeight: 900 }), false);
+  assert.equal(isFullScreenLayout({ ...window1080, innerWidth: 768, manual: true }), true);
+});
+
+test("the tools panel starts open only when three columns fit: 1100 px and wider", () => {
+  assert.equal(toolsOpenByDefault(1099), false);
+  assert.equal(toolsOpenByDefault(1100), true);
+  assert.equal(toolsOpenByDefault(1920), true);
+  assert.equal(toolsOpenByDefault(800), false);
 });
 
 const keys = { ctrlKey: true, altKey: true, metaKey: false, altGraph: false };
