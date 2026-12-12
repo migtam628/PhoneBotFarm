@@ -329,6 +329,11 @@ function StripTile({ phone, ticked, onTick, skip, tiles, enabled }: { phone: Pho
 /** The full-screen layout's phone chooser: a vertical strip of snapshots down the left edge. */
 function Filmstrip({ phones, serial }: { phones: Phone[]; serial: string }) {
   const [stamp, setStamp] = useState(() => Math.floor(Date.now() / 30000));
+  const here = useRef<HTMLButtonElement | null>(null);
+  // With many phones the one that is open can be far down the strip: bring it to the middle when the strip appears.
+  useEffect(() => {
+    here.current?.scrollIntoView({ block: "center" });
+  }, []);
   useEffect(() => {
     const t = window.setInterval(() => !document.hidden && setStamp(Math.floor(Date.now() / 30000)), 10000);
     return () => window.clearInterval(t);
@@ -337,16 +342,17 @@ function Filmstrip({ phones, serial }: { phones: Phone[]; serial: string }) {
     <nav aria-label="Choose a phone" className="flex w-[5.5rem] shrink-0 flex-col gap-2 overflow-y-auto pr-1">
       {phones.map((p) => {
         const ready = p.state === "device";
-        const here = p.serial === serial;
+        const current = p.serial === serial;
         return (
           <button
             key={p.serial}
+            ref={current ? here : undefined}
             disabled={!ready}
-            aria-current={here ? "true" : undefined}
+            aria-current={current ? "true" : undefined}
             aria-label={`Open ${phoneName(p)}`}
             title={ready ? phoneName(p) : `${phoneName(p)}: ${p.hint}`}
             onClick={() => navigate(`/screen/${encodeURIComponent(p.serial)}`)}
-            className={`shrink-0 rounded-lg border-2 bg-ink p-0.5 disabled:opacity-40 ${here ? "border-cobalt" : "border-ink hover:border-line"}`}
+            className={`shrink-0 rounded-lg border-2 bg-ink p-0.5 disabled:opacity-40 ${current ? "border-cobalt" : "border-ink hover:border-line"}`}
           >
             <span className="relative block aspect-[9/19.5] overflow-hidden rounded-md bg-[#26354b]">
               {ready && <img src={`/api/phones/${encodeURIComponent(p.serial)}/thumb.jpg?max_age=25&t=${stamp}`} alt="" loading="lazy" className="size-full object-cover" />}

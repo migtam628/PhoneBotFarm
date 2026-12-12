@@ -640,7 +640,18 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
                     assert fits, "the 40-phone wall needs scrolling at 1400 x 1100; it should fit"
                     until(lambda: page.locator("canvas").count() >= 6, "wall tiles to go live", 20, 0.5)
                     assert page.locator("canvas").count() <= 24, "more than 24 live tiles on the wall at first"
-                    return f"{live} live, {snaps} snapshots, {wall} server sessions of 40 phones; the hovered one went live"
+                    # Full-screen Focus on a phone far down the list: the filmstrip scrolls to it
+                    page.goto(f"{base}/screen/{extra[29]}")
+                    page.get_by_role("group", name="Screen view").wait_for(timeout=15000)      # the page is up and listening for keys
+                    page.keyboard.press("Control+Alt+KeyF")
+                    until(lambda: not page.get_by_role("navigation", name="Main").first.is_visible(), "the full-screen layout", 5, 0.1)
+                    strip = page.get_by_role("navigation", name="Choose a phone")           # the filmstrip, not the row of the normal layout
+                    until(lambda: strip.get_by_role("button").count() == 40, "the filmstrip to list 40 phones", 20, 0.3)
+                    here = strip.locator('[aria-current="true"]')
+                    until(lambda: here.evaluate("""(b) => { const n = b.closest('nav').getBoundingClientRect(), r = b.getBoundingClientRect();
+                                                          return r.top >= Math.max(0, n.top) - 1 && r.bottom <= Math.min(window.innerHeight, n.bottom) + 1; }"""),
+                          "the filmstrip to scroll to the phone that is open", 5, 0.2)
+                    return f"{live} live, {snaps} snapshots, {wall} server sessions of 40 phones; the hovered one went live; the filmstrip follows the open phone"
                 finally:
                     devices.write_text(original)
             check("40 phones: no limit on tiles, at most 24 live at first, pointing at a tile makes it live", many_phones_share_a_live_budget)
