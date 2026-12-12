@@ -12,7 +12,7 @@ import ViewSwitch from "../components/ViewSwitch";
 import { neighbor, writeLast, writeView } from "../screenView";
 import ScreenBar from "../components/ScreenBar";
 import { useFullScreenState } from "../components/useFullScreen";
-import { toolsOpenByDefault } from "../fullScreen";
+import { fullScreenPhoneWidth, toolsOpenByDefault } from "../fullScreen";
 import { useScreenShortcuts } from "../components/useScreenShortcuts";
 import {
   Battery,
@@ -461,10 +461,10 @@ function FocusView({ serial, phones, current, toolsOpen }: { serial: string; pho
     <div className={fs.on ? "flex h-[calc(100dvh-1rem)] gap-3" : "flex flex-col gap-6 lg:flex-row lg:items-start"}>
       {fs.on && <Filmstrip phones={phones} serial={serial} />}
       <div className={fs.on ? "flex min-w-0 flex-1 flex-col items-center justify-center" : `mx-auto w-full shrink-0 ${landscape ? "max-w-[44rem]" : "max-w-[24rem]"}`}>
-        <div className="max-w-full rounded-[2rem] border-[4px] border-ink bg-ink p-2.5 shadow-xl">
+        <div className="max-w-full rounded-[2rem] border-[4px] border-ink bg-ink p-2.5 shadow-xl" style={fs.on ? { width: fullScreenPhoneWidth(shape) } : undefined}>
           <div
             className="relative max-w-full overflow-hidden rounded-[1.4rem] bg-[#26354b]"
-            style={{ aspectRatio: shape ? `${shape.w} / ${shape.h}` : "9 / 19.5", ...(fs.on ? { height: "calc(100dvh - 11rem)" } : {}) }}
+            style={{ aspectRatio: shape ? `${shape.w} / ${shape.h}` : "9 / 19.5" }}
           >
             <StreamCanvas
               serial={serial}
