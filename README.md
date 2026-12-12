@@ -93,7 +93,15 @@ It asks for your password when it needs sudo and sets up the same lab as on Ubun
 | Menu-bar app | **PhoneBotFarm.app** in Applications, built on your Mac from the Swift files in `mac/app` (needs Apple's command-line tools: `xcode-select --install`; without them the installer says so and carries on). A small phone icon in the menu bar shows whether the dashboard is running, and its menu has **Open dashboard**, **Restart dashboard** (asks for your Mac password), **Show log**, and **Update PhoneBotFarm**, which runs this same installer in Terminal. Because it's built on the Mac it's on, macOS doesn't block it as a download. The dashboard keeps running at boot whether or not the app is open. Skip it with `--no-app` |
 | Tailscale | On Apple silicon with Homebrew in `/opt/homebrew`: the command-line version, which runs as a system service; run `sudo tailscale up` once. Otherwise it tells you to install the [Tailscale app](https://tailscale.com/download/mac) yourself and keeps going |
 
-Options: `--phones N  --alert-url URL  --hostname pf-host  --no-dashboard  --dashboard-port N  --dashboard-password PW  --no-maestro  --no-app  --no-tailscale  --yes  --dry-run`. Its log is `/tmp/phonebotfarm-install.log`. Running it again keeps the dashboard port it already uses unless you pass `--dashboard-port`.
+Options: `--phones N  --alert-url URL  --hostname pf-host  --no-dashboard  --dashboard-port N  --dashboard-password PW  --no-maestro  --no-app  --desktop  --no-desktop  --no-tailscale  --yes  --dry-run`. Its log is `/tmp/phonebotfarm-install.log`. Running it again keeps the dashboard port it already uses unless you pass `--dashboard-port`.
+
+**Updating everything with one command.** Run the installer again with `--yes`. It asks for your Mac password once and nothing else:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/migtam628/PhoneBotFarm/main/install-mac.sh | bash -s -- --yes
+```
+
+That brings the dashboard, the commands and the menu-bar app up to date, keeps your password, port and settings, and restarts the dashboard. If you have built [PhoneBotFarm Desktop](desktop/README.md) (the Tauri app), it rebuilds that too from the same sources and reopens it if it was running (the rebuild needs Rust; later builds take a minute or two). A Mac that never built the desktop app is left alone unless you add `--desktop`, which builds it for the first time; `--no-desktop` leaves it alone. The menu-bar icon's **Update PhoneBotFarm…** runs the same installer (it asks "Continue?" first).
 
 Turn on **Screen Sharing** or **Remote Login** in System Settings > General > Sharing if you want to reach the Mac without a screen attached.
 

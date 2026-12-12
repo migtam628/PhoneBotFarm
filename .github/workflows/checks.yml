@@ -273,7 +273,7 @@ jobs:
     name: Real install on macOS
     runs-on: macos-latest
     needs: [server, web, shell, macapp]
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       PW: ci-password-1234
       CONF: /Library/Application Support/PhoneBotFarm/phonebotfarm.conf
@@ -293,7 +293,14 @@ jobs:
           for f in app venv pip secrets; do echo "raise SystemExit('a stray $f.py in the starting folder ran')" > "$f.py"; done
 
       - name: Install (first run)
-        run: ./install-mac.sh -y --no-tailscale --phones 10 --dashboard-password "$PW"
+        run: ./install-mac.sh -y --no-tailscale --desktop --phones 10 --dashboard-password "$PW"
+
+      - name: The installer built PhoneBotFarm Desktop (so one command updates the dashboard and that app together)
+        run: |
+          app="$HOME/Applications/PhoneBotFarm Desktop.app"
+          test -x "$app/Contents/MacOS/phonebotfarm-desktop"
+          codesign --verify --strict "$app"
+          plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist" | grep -qx com.phonebotfarm.desktop
 
       - name: The menu-bar app is installed, signed, built for macOS 12 and passes its own checks
         run: |
@@ -368,6 +375,7 @@ jobs:
       - name: Second run keeps settings and changes the password
         run: |
           ./install-mac.sh -y --no-tailscale --dashboard-password "second-$PW" | tee second.log
+          grep -q "Updated .*PhoneBotFarm Desktop.app" second.log
           grep -q "Maestro 2.13.0 already installed" second.log
           grep -q "scrcpy server 5.0.1 already in place" second.log
           grep -q "Installed /Applications/PhoneBotFarm.app" second.log
@@ -388,11 +396,11 @@ jobs:
 
       - name: A re-run keeps the dashboard port (what the menu-bar app's Update relies on)
         run: |
-          ./install-mac.sh -y --no-tailscale --no-app --dashboard-port 8090 | tee port1.log
+          ./install-mac.sh -y --no-tailscale --no-app --no-desktop --dashboard-port 8090 | tee port1.log
           grep -q "Dashboard running on port 8090" port1.log
           for i in $(seq 30); do curl -fs localhost:8090/api/session >/dev/null && break; sleep 1; done
           curl -fs localhost:8090/api/session >/dev/null
-          ./install-mac.sh -y --no-tailscale --no-app | tee port2.log
+          ./install-mac.sh -y --no-tailscale --no-app --no-desktop | tee port2.log
           grep -q "Dashboard running on port 8090" port2.log
           for i in $(seq 30); do curl -fs localhost:8090/api/session >/dev/null && break; sleep 1; done
           curl -fs localhost:8090/api/session >/dev/null
