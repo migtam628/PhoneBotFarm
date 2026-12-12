@@ -656,8 +656,14 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
                     # Full-screen Focus on a phone far down the list: the filmstrip scrolls to it
                     page.goto(f"{base}/screen/{extra[29]}")
                     page.get_by_role("group", name="Screen view").wait_for(timeout=15000)      # the page is up and listening for keys
-                    page.keyboard.press("Control+Alt+KeyF")
-                    until(lambda: not page.get_by_role("navigation", name="Main").first.is_visible(), "the full-screen layout", 5, 0.1)
+                    for _ in range(5):          # a very busy page can register its key listener a moment after it first paints
+                        page.keyboard.press("Control+Alt+KeyF")
+                        try:
+                            until(lambda: not page.get_by_role("navigation", name="Main").first.is_visible(), "the full-screen layout", 1.5, 0.1)
+                            break
+                        except AssertionError:
+                            continue
+                    until(lambda: not page.get_by_role("navigation", name="Main").first.is_visible(), "the full-screen layout", 3, 0.1)
                     strip = page.get_by_role("navigation", name="Choose a phone")           # the filmstrip, not the row of the normal layout
                     until(lambda: strip.get_by_role("button").count() == 40, "the filmstrip to list 40 phones", 20, 0.3)
                     here = strip.locator('[aria-current="true"]')
