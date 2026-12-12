@@ -107,3 +107,12 @@ def test_the_bundle_has_every_icon_it_names_and_the_menu_bar_icons_have_transpar
 def test_the_window_files_the_bundle_needs_exist():
     assert (DESKTOP / CONF["build"]["frontendDist"].removeprefix("../") / "index.html").is_file()
     assert (DESKTOP / "Cargo.lock").is_file(), "builds use --locked, so the lock file must be committed"
+
+
+
+def test_the_build_script_builds_in_a_copy_it_can_write_to():
+    """The installer's folder belongs to root and the Tauri build writes next to its sources."""
+    script = (DESKTOP / "build-mac.sh").read_text(encoding="utf-8")
+    assert re.search(r'^rsync [^\n]*--exclude /target [^\n]*"\$here/" "\$work/"$', script, re.M), "it copies the folder first"
+    assert re.search(r'^cd "\$work"$', script, re.M), "and builds there, not in the folder it was started from"
+    assert "chmod -R u+w" in script, "a copy of a read-only folder is read-only too"

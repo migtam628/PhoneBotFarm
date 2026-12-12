@@ -20,14 +20,17 @@ the app's commands, so the dashboard's web page can't do anything to your Mac th
 ## Try it on the Mac that hosts the lab
 
 You need Rust once (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`) and Apple's command-line tools
-(`xcode-select --install`). Then, after the installer has run (it keeps a copy of this folder in `/opt/phonebotfarm`):
+(`xcode-select --install`). Then build from a copy of this repository:
 
 ```bash
-/opt/phonebotfarm/desktop/build-mac.sh        # builds ~/Applications/PhoneBotFarm Desktop.app (first build: several minutes)
+git clone https://github.com/migtam628/PhoneBotFarm.git && cd PhoneBotFarm     # or `git pull` in a copy you already have
+desktop/build-mac.sh            # builds ~/Applications/PhoneBotFarm Desktop.app (first build: several minutes)
 open "$HOME/Applications/PhoneBotFarm Desktop.app"
 ```
 
-A build made on your own Mac has no download quarantine, so Gatekeeper doesn't get involved.
+If you set the Mac up with the one-line installer, it keeps its own copy at `/opt/phonebotfarm`, and
+`/opt/phonebotfarm/desktop/build-mac.sh` works too (the script builds in a copy that belongs to you, because that
+folder belongs to root). A build made on your own Mac has no download quarantine, so Gatekeeper doesn't get involved.
 
 **What to check:** open the dashboard from the menu-bar icon, go to a phone's Screen page, click **Copy diagnostics**
 and look at the "Page:" and "Browser video support:" lines. `Page: secure` and `WebCodecs yes` mean the fast video

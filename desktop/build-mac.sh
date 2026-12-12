@@ -30,10 +30,17 @@ name=$(conf productName); id=$(conf identifier); version=$(conf version)
 exe=phonebotfarm-desktop
 app="$out/$name.app"
 
-# Build outside the install folder (it belongs to root) and keep the project tree clean.
+# Build in a copy of this folder that belongs to you. When the installer put it in /opt/phonebotfarm it belongs to
+# root, and the build writes files next to the sources (Tauri's generated permission schemas), so building there fails.
+# The copy keeps the sources' timestamps, so a later build of unchanged sources doesn't compile them again.
 target=${PF_DESKTOP_TARGET:-$HOME/Library/Caches/PhoneBotFarm-desktop-build}
+work="$target/src"
 mkdir -p "$out" "$target"
-cd "$here"
+rm -rf "${work:?}"
+mkdir -p "$work"
+rsync -rlpt --exclude /target --exclude /src-tauri/gen "$here/" "$work/"
+chmod -R u+w "$work"
+cd "$work"
 export CARGO_TARGET_DIR="$target" MACOSX_DEPLOYMENT_TARGET=12.0
 cargo test --locked -p phonebotfarm-core
 cargo build --release --locked -p phonebotfarm-desktop --features custom-protocol
@@ -42,7 +49,7 @@ pkill -f "$app/Contents/MacOS/$exe" >/dev/null 2>&1 || true
 rm -rf "${app:?}"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$target/release/$exe" "$app/Contents/MacOS/$exe"
-cp "$here/src-tauri/icons/icon.icns" "$app/Contents/Resources/icon.icns"
+cp "$work/src-tauri/icons/icon.icns" "$app/Contents/Resources/icon.icns"
 
 plist="$app/Contents/Info.plist"
 cat > "$plist" <<PLIST
@@ -66,7 +73,7 @@ cat > "$plist" <<PLIST
 </plist>
 PLIST
 # The keys that make it a menu-bar app and let it reach a dashboard on this network live in one place: src-tauri/Info.plist.
-/usr/libexec/PlistBuddy -c "Merge $here/src-tauri/Info.plist" "$plist"
+/usr/libexec/PlistBuddy -c "Merge $work/src-tauri/Info.plist" "$plist"
 plutil -lint "$plist" >/dev/null
 
 # Apple silicon won't run an unsigned binary; an ad-hoc signature is enough for an app built on the Mac that runs it.

@@ -84,8 +84,26 @@ fn alert(app: &AppHandle, title: &str, detail: &str) {
         .blocking_show();
 }
 
-fn open_dashboard(app: &AppHandle, port: u16) {
+/// Moves an open dashboard window to the dashboard's current address when it is somewhere else, for example after
+/// the installer was run again with another port. Does nothing when there is no window or it is already right.
+fn follow_port(app: &AppHandle, port: u16) {
+    let Some(window) = app.get_webview_window("dashboard") else {
+        return;
+    };
+    let right_place = window
+        .url()
+        .map(|now| pf::allows_navigation(&now, port))
+        .unwrap_or(false);
+    if !right_place {
+        if let Ok(address) = pf::dashboard_url(port).parse::<tauri::Url>() {
+            let _ = window.navigate(address);
+        }
+    }
+}
+
+fn open_dashboard(app: &AppHandle, shared: &Arc<Shared>, port: u16) {
     if let Some(window) = app.get_webview_window("dashboard") {
+        follow_port(app, port);
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -96,6 +114,7 @@ fn open_dashboard(app: &AppHandle, port: u16) {
     };
     // Built off the menu's thread: creating a window from inside an event handler can stall on Windows.
     let app = app.clone();
+    let shared = shared.clone();
     tauri::async_runtime::spawn(async move {
         let built = tauri::WebviewWindowBuilder::new(
             &app,
@@ -105,7 +124,8 @@ fn open_dashboard(app: &AppHandle, port: u16) {
         .title("PhoneBotFarm")
         .inner_size(1360.0, 860.0)
         .min_inner_size(480.0, 600.0)
-        .on_navigation(move |to| pf::allows_navigation(to, port))
+        // The dashboard's own address, on whatever port it is on now (not the port it had when the window opened).
+        .on_navigation(move |to| pf::allows_navigation(to, shared.state.lock().unwrap().port()))
         .build();
         match built {
             Ok(window) => {
@@ -201,6 +221,7 @@ pub fn run() {
             )?;
 
             let on_click = for_setup.clone();
+            let handle = app.handle().clone();
             let tray = TrayIconBuilder::with_id("main")
                 .icon_templated(Image::from_bytes(TRAY_DOWN)?)
                 .tooltip("PhoneBotFarm")
@@ -208,10 +229,9 @@ pub fn run() {
                 .show_menu_on_left_click(true)
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "open" => {
-                        if let pf::DashboardState::Running { port } =
-                            *on_click.state.lock().unwrap()
-                        {
-                            open_dashboard(app, port);
+                        let state = *on_click.state.lock().unwrap();
+                        if let pf::DashboardState::Running { port } = state {
+                            open_dashboard(app, &on_click, port);
                         }
                     }
                     #[cfg(target_os = "macos")]
@@ -232,6 +252,9 @@ pub fn run() {
                 let state = read_state();
                 *watcher.state.lock().unwrap() = state;
                 apply(&rows, &tray, state);
+                if let pf::DashboardState::Running { port } = state {
+                    follow_port(&handle, port);
+                }
                 std::thread::sleep(POLL_EVERY);
             });
             Ok(())

@@ -128,8 +128,13 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
-      - name: Build PhoneBotFarm Desktop.app with the script people run
-        run: desktop/build-mac.sh "$RUNNER_TEMP/apps"
+      - name: Build PhoneBotFarm Desktop.app with the script people run, from a folder it can't write to (the installer's is root's)
+        run: |
+          mkdir "$RUNNER_TEMP/readonly"
+          cp -R desktop "$RUNNER_TEMP/readonly/desktop"
+          chmod -R a-w "$RUNNER_TEMP/readonly"
+          "$RUNNER_TEMP/readonly/desktop/build-mac.sh" "$RUNNER_TEMP/apps"
+          chmod -R u+w "$RUNNER_TEMP/readonly"
       - name: The bundle is signed, built for macOS 12 and a menu-bar app
         run: |
           app="$RUNNER_TEMP/apps/PhoneBotFarm Desktop.app"

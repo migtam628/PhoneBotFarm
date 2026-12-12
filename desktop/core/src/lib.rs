@@ -19,6 +19,16 @@ pub enum DashboardState {
     Running { port: u16 },
 }
 
+impl DashboardState {
+    /// The port the dashboard is (or was last set up) on; the default when nothing is set up.
+    pub fn port(self) -> u16 {
+        match self {
+            DashboardState::NotSetUp => DEFAULT_PORT,
+            DashboardState::Stopped { port } | DashboardState::Running { port } => port,
+        }
+    }
+}
+
 /// Which tray picture goes with a state: the plain phone when the dashboard is running, the crossed-out one otherwise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
@@ -227,6 +237,13 @@ mod tests {
             classify(true, 8081, false),
             DashboardState::Stopped { port: 8081 }
         );
+    }
+
+    #[test]
+    fn a_state_knows_its_port() {
+        assert_eq!(DashboardState::NotSetUp.port(), DEFAULT_PORT);
+        assert_eq!(DashboardState::Stopped { port: 9001 }.port(), 9001);
+        assert_eq!(DashboardState::Running { port: 9002 }.port(), 9002);
     }
 
     #[test]
