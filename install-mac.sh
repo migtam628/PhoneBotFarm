@@ -552,15 +552,16 @@ step_scrcpy() {
 step_app() {
   step "PhoneBotFarm menu-bar app"
   if [ "$DO_APP" != 1 ]; then info "Skipped (--no-app)"; return; fi
-  local dev tmp
+  local tmp
   if [ "$DRY_RUN" = 1 ]; then
     run "$SRC_DIR/mac/app/build.sh" /tmp/phonebotfarm-app "$INSTALLER_URL"
     root cp -R /tmp/phonebotfarm-app/PhoneBotFarm.app "$APP_PATH"
     return
   fi
   [ -f "$SRC_DIR/mac/app/build.sh" ] || { warn "The menu-bar app's files are missing from $SRC_DIR/mac/app."; return; }
-  # swiftc comes with Apple's command-line tools. `xcode-select -p` only looks; `xcrun` can open an install window.
-  if ! dev=$(xcode-select -p 2>/dev/null) || [ ! -x "$dev/usr/bin/swiftc" ]; then
+  # swiftc comes with Apple's command-line tools or with Xcode. `xcode-select -p` only looks; `xcrun` can open an
+  # install window when there are no developer tools, so it is only asked once `xcode-select -p` has found some.
+  if ! xcode-select -p >/dev/null 2>&1 || ! xcrun --find swiftc >/dev/null 2>&1; then
     warn "The menu-bar app needs Apple's command-line tools to build. Run: xcode-select --install, then run this installer again (or skip the app with --no-app)."
     return
   fi

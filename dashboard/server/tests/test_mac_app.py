@@ -84,3 +84,14 @@ def test_the_build_script_is_careful_and_builds_for_older_macs():
 @pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="needs a real bash and LF line endings (Windows checkouts have neither)")
 def test_the_build_script_parses():
     subprocess.run(["bash", "-n", str(APP / "build.sh")], check=True)
+
+
+def test_the_installer_finds_swiftc_the_way_both_xcode_and_the_command_line_tools_allow():
+    """Full Xcode keeps swiftc in its toolchain, not in `xcode-select -p`'s usr/bin, so the install step must ask xcrun.
+    xcrun may open Apple's install window when no developer tools exist, so it must only run after `xcode-select -p` succeeds."""
+    step = INSTALLER[INSTALLER.index("step_app() {"):]
+    step = step[: step.index("\n}\n")]
+    assert 'usr/bin/swiftc' not in step, "swiftc is not in $(xcode-select -p)/usr/bin on a machine with full Xcode"
+    look, ask = step.find("xcode-select -p"), step.find("xcrun --find swiftc")
+    assert 0 <= look < ask, "xcrun must only be asked after xcode-select -p has found developer tools"
+    assert re.search(r"xcode-select -p [^\n]*\|\|[^\n]*xcrun --find swiftc", step), "the two checks must be joined with ||, so xcrun is skipped when there are no tools"
