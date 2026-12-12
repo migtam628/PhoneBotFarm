@@ -232,9 +232,9 @@ def test_power_without_plug(client):
     assert client.get("/api/power").json() == {"configured": False}
     r = client.post("/api/power/cycle", json={"seconds": 5})
     assert r.status_code == 400 and "Settings" in r.json()["detail"]
-    cfg = client.put("/api/settings/plug", json={"host": "192.168.50.20", "username": "me@example.com", "password": "pw"}).json()
+    cfg = client.put("/api/settings/plug", json={"host": "192.168.50.20", "username": "me@example.com", "password": "plug-secret-7Qx"}).json()
     assert cfg == {"host": "192.168.50.20", "username": "me@example.com", "has_password": True}
-    assert "pw" not in client.get("/api/settings").text
+    assert "plug-secret-7Qx" not in client.get("/api/settings").text
     client.put("/api/settings/plug", json={"host": ""})
 
 
@@ -278,7 +278,7 @@ def test_power_with_fake_plug(client, monkeypatch):
 
     monkeypatch.setattr(power.Discover, "discover_single", staticmethod(fake_discover))
     monkeypatch.setattr(power.asyncio, "sleep", lambda s: _noop())
-    client.put("/api/settings/plug", json={"host": "192.168.50.20", "username": "me@example.com", "password": "pw"})
+    client.put("/api/settings/plug", json={"host": "192.168.50.20", "username": "me@example.com", "password": "plug-secret-7Qx"})
     st = client.get("/api/power").json()
     assert st["on"] is True and st["model"] == "EP25" and st["energy"]["current_consumption"] == 38.4
     st = client.post("/api/power/cycle", json={"seconds": 5}).json()
