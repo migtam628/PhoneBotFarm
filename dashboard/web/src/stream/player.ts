@@ -24,9 +24,12 @@ export interface PlayerOptions {
  * localhost). Media Source Extensions work on any page, with a little more delay: the compatibility path. */
 export type Engine = "webcodecs" | "mse";
 
-/** What the player reports once a second. `bufferMs` is only known to the compatibility engine. */
+/** What the player reports once a second. `bufferMs` is only known to the compatibility engine. `dropped` counts the
+ * pictures thrown away in that second because the decoder had fallen behind (the sign of an overloaded browser,
+ * which a low `fps` is not: a phone showing a still screen sends few pictures). */
 export interface StreamStats {
   fps: number;
+  dropped: number;
   rttMs: number | null;
   engine: Engine;
   bufferMs: number | null;
@@ -145,6 +148,8 @@ export class StreamPlayer {
   private newest: VideoFrame | null = null;
   private raf = 0;
   private painted = 0;
+  private dropped = 0;
+  private fellBehind = false;
   private timers: number[] = [];
   private retry = 0;
   private startFails = 0;
@@ -294,9 +299,14 @@ export class StreamPlayer {
     }
     if (!dec || dec.state !== "configured" || !this.config) return;
     if (f.kind === "delta") {
-      if (this.needKey) return;
+      if (this.needKey) {
+        if (this.fellBehind) this.dropped++;
+        return;
+      }
       if (dec.decodeQueueSize > QUEUE_LIMIT) {
         this.needKey = true; // fell behind: skip to the next key frame rather than run late
+        this.fellBehind = true;
+        this.dropped++;
         return;
       }
     }
@@ -309,7 +319,10 @@ export class StreamPlayer {
           data: key ? withConfig(this.config, f.data) : f.data,
         }),
       );
-      if (key) this.needKey = false;
+      if (key) {
+        this.needKey = false;
+        this.fellBehind = false;
+      }
     } catch {
       this.onDecoderFailure();
     }
@@ -456,7 +469,9 @@ export class StreamPlayer {
 
   private report(): void {
     const fps = this.painted;
+    const dropped = this.dropped;
     this.painted = 0;
-    this.o.onStats({ fps, rttMs: this.rtt, engine: this.engine, bufferMs: this.mse?.bufferMs ?? null });
+    this.dropped = 0;
+    this.o.onStats({ fps, dropped, rttMs: this.rtt, engine: this.engine, bufferMs: this.mse?.bufferMs ?? null });
   }
 }

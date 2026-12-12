@@ -399,3 +399,105 @@ def test_long_log_is_readable_to_the_end(client, lab):
     assert tail["skipped"] > 0 and "THE END" in tail["text"] and tail["more"] is False
     full = client.get(f"/api/jobs/{job['id']}/log.txt")
     assert full.status_code == 200 and full.text.rstrip().endswith("THE END")
+
+
+# ---------- thumbnails of a big wall ----------
+
+def _png() -> bytes:
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (1080, 2340), (30, 60, 90)).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def test_thumbnails_capture_three_at_a_time(lab, monkeypatch):
+    """A wall of 100 phones asks for 100 pictures at once; the host takes a few at a time."""
+    import asyncio
+    from app.services import adb, phones as phones_svc
+    png, busy, peak = _png(), 0, 0
+
+    async def slow(serial):
+        nonlocal busy, peak
+        busy += 1
+        peak = max(peak, busy)
+        await asyncio.sleep(0.02)
+        busy -= 1
+        return png
+
+    monkeypatch.setattr(adb, "screencap", slow)
+
+    async def body():
+        out = await asyncio.gather(*(phones_svc.screenshot(f"S{i:03d}", width=240, quality=60) for i in range(30)))
+        assert len(out) == 30 and all(o[:2] == b"\xff\xd8" for o in out)
+    asyncio.run(body())
+    assert 2 <= peak <= phones_svc.THUMB_PARALLEL == 3
+
+
+def test_two_requests_for_one_phone_share_a_capture(lab, monkeypatch):
+    import asyncio
+    from app.services import adb, phones as phones_svc
+    png, calls = _png(), []
+
+    async def once(serial):
+        calls.append(serial)
+        await asyncio.sleep(0.05)
+        return png
+
+    monkeypatch.setattr(adb, "screencap", once)
+
+    async def body():
+        a, b = await asyncio.gather(phones_svc.screenshot("S001", width=240), phones_svc.screenshot("S001", width=240))
+        assert a == b
+        await phones_svc.screenshot("S001", width=240)          # a later request takes its own
+    asyncio.run(body())
+    assert calls == ["S001", "S001"]
+
+
+def test_requests_for_different_sizes_do_not_share_a_capture(lab, monkeypatch):
+    import asyncio
+    from app.services import adb, phones as phones_svc
+    png = _png()
+
+    async def slow(serial):
+        await asyncio.sleep(0.05)
+        return png
+
+    monkeypatch.setattr(adb, "screencap", slow)
+
+    async def body():
+        small, big = await asyncio.gather(phones_svc.screenshot("S001", width=240, quality=60), phones_svc.screenshot("S001", width=320, quality=90))
+        return Image.open(io.BytesIO(small)).width, Image.open(io.BytesIO(big)).width
+    got = asyncio.run(body())
+    assert got == (240, min(320, Image.open(io.BytesIO(png)).width)), f"widths were {got}"
+
+
+def test_a_failed_thumbnail_reaches_every_waiter_and_the_next_try_is_fresh(lab, monkeypatch):
+    import asyncio
+    from app.services import adb, phones as phones_svc
+    tries = []
+
+    async def flaky(serial):
+        tries.append(1)
+        await asyncio.sleep(0.02)
+        if len(tries) == 1:
+            raise adb.AdbError("Couldn't capture the screen.")
+        return _png()
+
+    monkeypatch.setattr(adb, "screencap", flaky)
+
+    async def body():
+        res = await asyncio.gather(phones_svc.screenshot("S002", width=240), phones_svc.screenshot("S002", width=240), return_exceptions=True)
+        assert all(isinstance(r, adb.AdbError) for r in res)
+        assert (await phones_svc.screenshot("S002", width=240))[:2] == b"\xff\xd8"
+    asyncio.run(body())
+
+
+def test_expected_phones_can_be_above_100(client):
+    cfg = client.get("/api/settings").json()
+    body = {"expected": 500, "temp_warn": cfg["temp_warn"], "temp_unplug": cfg["temp_unplug"], "alert_url": ""}
+    try:
+        assert client.put("/api/settings", json=body).json()["expected"] == 500
+        assert client.put("/api/settings", json={**body, "expected": 1001}).status_code == 422
+    finally:
+        client.put("/api/settings", json={**body, "expected": cfg["expected"]})

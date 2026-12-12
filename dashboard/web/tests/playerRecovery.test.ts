@@ -219,3 +219,39 @@ test("the once-a-second stats say which engine is playing, and the fast engine h
   assert.equal(got[0].bufferMs, null);
   t.player.stop();
 });
+
+test("the stats count the pictures dropped when the decoder falls behind; a quiet phone drops none", () => {
+  const got: Array<{ fps: number; dropped: number }> = [];
+  const t = lab((s) => got.push(s as (typeof got)[number]));
+  const report = () => (t.player as unknown as { report(): void }).report();
+  t.send(0, CONFIG);
+  t.send(1, KEY);
+  t.paint(t.latest());
+  report();
+  assert.deepEqual([got[0].fps, got[0].dropped], [1, 0], "one picture in a second is a quiet phone, not an overloaded browser");
+
+  t.latest().decodeQueueSize = 9; // the decoder is backed up
+  t.send(2, DELTA); // this one trips the drop
+  t.send(2, DELTA); // and these are skipped until the next key frame
+  t.send(2, DELTA);
+  report();
+  assert.equal(got[1].dropped, 3);
+
+  t.latest().decodeQueueSize = 0;
+  t.send(1, KEY); // caught up again
+  t.send(2, DELTA);
+  report();
+  assert.equal(got[2].dropped, 0);
+  t.player.stop();
+});
+
+test("deltas skipped while waiting for the first key frame are not drops", () => {
+  const got: Array<{ dropped: number }> = [];
+  const t = lab((s) => got.push(s as (typeof got)[number]));
+  t.send(0, CONFIG);
+  t.send(2, DELTA); // a stream that starts mid-GOP: nothing is wrong with the browser
+  t.send(2, DELTA);
+  (t.player as unknown as { report(): void }).report();
+  assert.equal(got[0].dropped, 0);
+  t.player.stop();
+});

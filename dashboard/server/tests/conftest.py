@@ -127,6 +127,14 @@ def stream_lab(lab, monkeypatch):
     stream.reset()
 
 
+def many_phones(n: int) -> list[str]:
+    """`n` cool, online fake phones for tests that need a crowd. Returns their serials."""
+    serials = [f"R58X{i:04d}ZZZ" for i in range(1, n + 1)]
+    (FAKE / "devices").write_text("".join(f"{s} device SM_A156U 310 80\n" for s in serials))
+    phones.invalidate()
+    return serials
+
+
 class Scrcpy:
     """What the fake scrcpy servers recorded, and the hooks that change what they do."""
 

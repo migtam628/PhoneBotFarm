@@ -479,6 +479,35 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
                 print("      crash report:\n        " + report.strip().replace("\n", "\n        "))
             check("a phone whose server crashes at start is given up on after 3 tries, with the reason on the page and in the report", a_crashing_phone_is_explained)
 
+            # ---- many phones: nothing caps the count, and only some tiles stream live ----
+            def many_phones_share_a_live_budget():
+                extra = [f"R58X9{i:03d}ZZZ" for i in range(1, 37)]
+                devices = fake / "devices"
+                original = devices.read_text()
+                devices.write_text(original + "".join(f"{s} device SM_A156U 310 80\n" for s in extra))
+                try:
+                    page.goto(base + "/")
+                    tiles = page.locator("[data-live-serial]")
+                    until(lambda: tiles.count() == 40, "40 tiles on the Phones page", 40, 0.5)
+                    until(lambda: page.locator("canvas").count() >= 6, "some tiles to go live", 20, 0.5)
+                    time.sleep(3)                                                # let the budget settle
+                    live = page.locator("canvas").count()
+                    assert 6 <= live <= 24, f"{live} tiles are live; the budget starts at 24"
+                    snaps = page.locator('[data-live-serial] img[src*="thumb.jpg"]').count()
+                    assert snaps >= 40 - live - 4, f"{live} live but only {snaps} snapshots of 40 tiles"
+                    wall = sum(x["profile"] == "wall" for x in status()["sessions"])
+                    assert wall <= 26, f"the server has {wall} wall sessions for {live} live tiles"
+                    cold = page.evaluate("() => [...document.querySelectorAll('[data-live-serial]')].filter(e => !e.querySelector('canvas')).map(e => e.dataset.liveSerial)")
+                    assert cold, "every tile is live"
+                    tile = page.locator(f'[data-live-serial="{cold[-1]}"]')
+                    tile.hover()
+                    until(lambda: tile.locator("canvas").count() == 1, "the hovered tile to go live", 8, 0.2)
+                    until(lambda: page.locator("canvas").count() <= 24, "the live count to stay within the budget", 8, 0.2)
+                    return f"{live} live, {snaps} snapshots, {wall} server sessions of 40 phones; the hovered one went live"
+                finally:
+                    devices.write_text(original)
+            check("40 phones: no limit on tiles, at most 24 live at first, pointing at a tile makes it live", many_phones_share_a_live_budget)
+
             # ---- the whole run ----
             def clean_console():
                 assert not csp, f"CSP violations: {csp}"

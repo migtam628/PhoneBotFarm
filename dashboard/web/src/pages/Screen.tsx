@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, phoneName, usePoll, type Phone, type PhonesData } from "../api";
 import { navigate } from "../App";
 import DiagnosticsButton from "../components/DiagnosticsButton";
+import { useLiveTiles, type LiveTiles } from "../components/useLiveTiles";
 import StreamCanvas, { useTabVisible, type StreamHandle } from "../components/StreamCanvas";
 import { asSentence, describeVideo, RECONNECTING, type PlayerState, type StreamStats } from "../stream/player";
 import { keyMsg, pasteMsg, syncMsg, textMsg, wakeMsg, type SkipReason, type StreamEvent } from "../stream/protocol";
@@ -309,14 +310,20 @@ function saveUnticked(s: Set<string>) {
   }
 }
 
-function StripTile({ phone, ticked, onTick, skip, live }: { phone: Phone; ticked: boolean; onTick: (v: boolean) => void; skip?: string; live: boolean }) {
-  const thumb = `/api/phones/${encodeURIComponent(phone.serial)}/thumb.jpg?max_age=25`;
+function StripTile({ phone, ticked, onTick, skip, tiles, enabled }: { phone: Phone; ticked: boolean; onTick: (v: boolean) => void; skip?: string; tiles: LiveTiles; enabled: boolean }) {
+  const live = tiles.live.has(phone.serial);
+  const thumb = `/api/phones/${encodeURIComponent(phone.serial)}/thumb.jpg?max_age=${Math.max(5, tiles.snapshotSeconds - 5)}&t=${tiles.stampFor(phone.serial)}`;
   return (
     <div className="flex flex-col items-center">
-      <div className={`relative w-full max-w-[5.5rem] rounded-xl border-[3px] bg-ink p-1 ${ticked && live ? "border-cobalt" : "border-ink"}`}>
+      <div
+        ref={tiles.tileRef(phone.serial)}
+        onPointerEnter={() => enabled && tiles.pin(phone.serial, true)}
+        onPointerLeave={() => tiles.pin(phone.serial, false)}
+        className={`relative w-full max-w-[5.5rem] rounded-xl border-[3px] bg-ink p-1 ${ticked && enabled ? "border-cobalt" : "border-ink"}`}
+      >
         <div className="relative aspect-[9/19.5] overflow-hidden rounded-lg bg-[#26354b]">
           <button className="block size-full" onClick={() => navigate(`/screen/${encodeURIComponent(phone.serial)}`)} title={`Open ${phoneName(phone)}'s screen`}>
-            {live ? <StreamCanvas serial={phone.serial} profile="wall" quiet fit="cover" restartKey={phone.temp_level} poster={thumb} /> : <img src={thumb} alt="" loading="lazy" className="size-full object-cover" />}
+            {live ? <StreamCanvas serial={phone.serial} profile="wall" quiet fit="cover" restartKey={phone.temp_level} poster={thumb} onStats={(st) => tiles.report(phone.serial, st)} /> : <img src={thumb} alt="" loading="lazy" className="size-full object-cover" />}
           </button>
           {skip && <span className="absolute inset-x-0 bottom-0 bg-hot/90 px-1 py-0.5 text-center text-[0.7rem] leading-tight font-semibold text-white">{skipReasonText(skip)}</span>}
         </div>
@@ -348,6 +355,9 @@ function FocusView({ serial, phones, current }: { serial: string; phones: Phone[
   const [report, setReport] = useState<{ active: string[]; skipped: SkipReason[] } | null>(null);
   const others = phones.filter((p) => p.state === "device" && p.serial !== serial);
   const ticked = others.filter((p) => !unticked.has(p.serial)).map((p) => p.serial);
+  const otherSerials = others.map((p) => p.serial);
+  const tickedSet = new Set(ticked);
+  const tiles = useLiveTiles(otherSerials, { enabled: syncOn && visible, ticked: tickedSet });
   const wanted = useRef<string[]>([]);
   wanted.current = syncOn ? ticked : [];
   const told = useRef(false); // has the server been given a list this connection
@@ -478,7 +488,7 @@ function FocusView({ serial, phones, current }: { serial: string; phones: Phone[
           {others.length ? (
             <div className="mt-4 grid grid-cols-4 gap-x-3 gap-y-4 sm:grid-cols-5">
               {others.map((p) => (
-                <StripTile key={p.serial} phone={p} ticked={!unticked.has(p.serial)} onTick={(v) => tick(p.serial, v)} skip={syncOn ? skippedBy.get(p.serial) : undefined} live={syncOn && visible} />
+                <StripTile key={p.serial} phone={p} ticked={!unticked.has(p.serial)} onTick={(v) => tick(p.serial, v)} skip={syncOn ? skippedBy.get(p.serial) : undefined} tiles={tiles} enabled={syncOn && visible} />
               ))}
             </div>
           ) : (

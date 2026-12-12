@@ -115,7 +115,7 @@ async def power_cycle(body: Cycle):
 
 # ---------- settings ----------
 class LabSettings(BaseModel):
-    expected: int = Field(ge=1, le=100)
+    expected: int = Field(ge=1, le=1000)
     temp_warn: float = Field(ge=20, le=70)
     temp_unplug: float = Field(ge=20, le=80)
     alert_url: str = Field(default="", max_length=500)

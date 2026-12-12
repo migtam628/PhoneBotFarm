@@ -50,11 +50,10 @@ PROFILES = {
     "wall": Profile(360, 10, 700_000, True, 1),
     "focus": Profile(1280, 60, 8_000_000, True, 2),
 }
-MAX_SESSIONS = {"wall": 10, "focus": 2}
 IDLE_STOP_SECONDS = 5.0        # the last viewer left: stop the phone's server after this long
 RECOVER_SECONDS = 120.0        # a phone that dropped out gets this long to come back
 RECOVER_POLL_SECONDS = 2.0
-MAX_CONCURRENT_STARTS = 3      # servers being started at once; opening the wall must not stampede adb
+MAX_CONCURRENT_STARTS = 6      # servers being started at once; opening a big wall must not stampede adb (the rest queue)
 VIEWER_QUEUE = 120             # items a viewer may fall behind before it drops frames
 GOP_MAX = 1200                 # frames cached for late joiners, as a ceiling for encoders that ignore the interval
 CONNECT_TRIES = 50             # connecting to the forwarded port, 100 ms apart
@@ -62,7 +61,7 @@ CONNECT_SECONDS = 15.0         # and never longer than this in all
 SERVER_VERSION = proto.VERSION
 REMOTE_JAR = "/data/local/tmp/scrcpy-server-5.0.1.jar"
 PASTE_MAX = 100_000            # characters; scrcpy's own clipboard limit is far larger
-SYNC_MAX = 32                  # phones one main screen may follow; the wall limit stops it sooner
+SYNC_MAX = 500                 # a sanity ceiling on one request, not a limit on the lab: phones one main screen may follow
 SYNC_REPORT_GAP = 0.2          # the sync event goes out at most this often
 SYNC_READY_SECONDS = 5.0       # how long a newly started follower may take to send its first picture
 
@@ -99,6 +98,13 @@ def _guard_loop() -> None:
         if _loop is not None or _sessions:
             reset()
         _loop = now
+
+
+def session_cap(profile: str) -> int | None:
+    """How many sessions of this kind may run at once. None means no limit (the setting is 0)."""
+    s = settings()
+    n = s.wall_max if profile == "wall" else s.focus_max
+    return n if n > 0 else None
 
 
 def _starts() -> asyncio.Semaphore:
@@ -961,8 +967,8 @@ async def attach(serial: str, profile: str, *, internal: bool = False) -> Viewer
         await _admit(serial, profile)
         s = _sessions.get((serial, profile))        # another tab may have started it while we checked
         if s is None:
-            if sum(x.profile == profile for x in _sessions.values()) >= MAX_SESSIONS[profile]:
-                n = MAX_SESSIONS[profile]
+            n = session_cap(profile)
+            if n is not None and sum(x.profile == profile for x in _sessions.values()) >= n:
                 raise StreamError("limit", f"The wall can show {n} phones at a time." if profile == "wall" else
                                            f"Only {n} phone{'s' if n != 1 else ''} can be open full size at a time. "
                                            "Close one first.")

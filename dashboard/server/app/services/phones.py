@@ -150,7 +150,21 @@ def resolve(ident: str) -> str:
     return ident
 
 
-async def screenshot(serial: str, width: int = 480, quality: int = 70) -> bytes:
+THUMB_PARALLEL = 3   # thumbnail captures at once; a wall of 100 phones queues instead of starting 100 captures
+_gate: tuple[asyncio.AbstractEventLoop, asyncio.Semaphore] | None = None
+_flights: dict[tuple[asyncio.AbstractEventLoop, str, int, int], asyncio.Task] = {}
+
+
+def _thumb_gate() -> asyncio.Semaphore:
+    """One queue per running loop (the tests start a new loop per run, and a semaphore keeps the first it saw)."""
+    global _gate
+    loop = asyncio.get_running_loop()
+    if _gate is None or _gate[0] is not loop:
+        _gate = (loop, asyncio.Semaphore(THUMB_PARALLEL))
+    return _gate[1]
+
+
+async def _capture(serial: str, width: int, quality: int) -> bytes:
     png = await adb.screencap(serial)
     img = Image.open(io.BytesIO(png)).convert("RGB")
     _screen_size[serial] = img.size
@@ -162,6 +176,24 @@ async def screenshot(serial: str, width: int = 480, quality: int = 70) -> bytes:
     if width <= 320:
         _thumbs[serial] = (time.time(), data)
     return data
+
+
+async def _queued_thumb(serial: str, width: int, quality: int) -> bytes:
+    async with _thumb_gate():
+        return await _capture(serial, width, quality)
+
+
+async def screenshot(serial: str, width: int = 480, quality: int = 70) -> bytes:
+    if width > 320:
+        return await _capture(serial, width, quality)
+    # Thumbnails: a few at a time, and requests for the same phone at the same size at the same moment share one capture.
+    key = (asyncio.get_running_loop(), serial, width, quality)
+    flight = _flights.get(key)
+    if flight is None:
+        flight = asyncio.ensure_future(_queued_thumb(serial, width, quality))
+        _flights[key] = flight
+        flight.add_done_callback(lambda _t, k=key: _flights.pop(k, None))
+    return await asyncio.shield(flight)
 
 
 def thumb(serial: str) -> tuple[float, bytes] | None:

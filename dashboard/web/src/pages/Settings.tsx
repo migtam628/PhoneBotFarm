@@ -1,6 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { api, usePoll, type LabSettings } from "../api";
-import { ErrorLine, PageHead, Section, useAction } from "../components/ui";
+import { readBudgetSetting, writeBudgetSetting } from "../components/useLiveTiles";
+import { parseBudgetSetting } from "../liveBudget";
+import { ErrorLine, PageHead, Section, useAction, useToast } from "../components/ui";
 
 function Field({ label, help, children }: { label: string; help?: string; children: ReactNode }) {
   return (
@@ -53,6 +55,33 @@ function LabForm({ s, onSaved }: { s: LabSettings; onSaved: (s: LabSettings) => 
         <p className="text-[0.875rem] text-muted">
           Saved to {s.conf_path || "the lab settings file"}, which the pf- commands read too. Lab user {s.user || "unknown"}, files in {s.pf_dir}.
         </p>
+      </form>
+    </Section>
+  );
+}
+
+function LiveForm() {
+  const [value, setValue] = useState(() => String(readBudgetSetting() ?? ""));
+  const toast = useToast();
+  return (
+    <Section title="Live screens in this browser">
+      <form
+        className="grid gap-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const n = parseBudgetSetting(value);
+          writeBudgetSetting(n);
+          setValue(n == null ? "" : String(n));
+          toast(n == null ? "Live screens: Auto. Reload the page to apply." : `Live screens: ${n} at once. Reload the page to apply.`);
+        }}
+      >
+        <Field label="Live screens at once" help="Leave blank for Auto: the page starts with 24 and adds or drops screens to keep them smooth. A number fixes it. The rest show a picture that refreshes every 30 seconds or more, and go live when you point at them.">
+          <input className="field max-w-40" inputMode="numeric" value={value} onChange={(e) => setValue(e.target.value)} placeholder="Auto" />
+        </Field>
+        <div>
+          <button className="btn primary">Save</button>
+        </div>
+        <p className="text-[0.875rem] text-muted">Saved in this browser only, so another computer can use a different number.</p>
       </form>
     </Section>
   );
@@ -148,6 +177,7 @@ export default function SettingsPage({ onPasswordChanged }: { onPasswordChanged:
         <div className="grid max-w-3xl gap-5">
           <LabForm s={data} onSaved={setData} />
           <PlugForm key={key} s={data} onSaved={reload} />
+          <LiveForm />
           <PasswordForm onChanged={onPasswordChanged} />
         </div>
       )}
