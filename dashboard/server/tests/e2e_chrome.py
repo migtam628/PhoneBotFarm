@@ -448,6 +448,54 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
                         ctx2.close()
             check("over plain http the wall and the Screen page play live video, and a tap reaches the phone", plain_http_plays_live)
 
+            # ---- the Wall view and the switch between Wall and Focus ----
+            def wall_shows_every_phone():
+                page.goto(base + "/screen")
+                tiles = page.locator("[data-live-serial]")
+                until(lambda: tiles.count() == 4, "a tile for each of the 4 phones", 15, 0.3)
+                page.get_by_text("4 phones, 4 live").wait_for(timeout=20000)
+                until(lambda: sum(n >= 8 for n in painted(page)) >= 3, "3 wall tiles painted", 15)
+                assert page.get_by_role("group", name="Screen view").count() == 1, "no Wall | Focus switch"
+                assert page.url.rstrip("/").endswith("/screen"), page.url
+            check("/screen is the wall: a tile for every phone, live, with the Wall | Focus switch", wall_shows_every_phone)
+
+            def wall_tile_opens_focus_and_switch_goes_back():
+                page.get_by_role("button", name="Open PF-02's screen").click()
+                page.wait_for_url(f"**/screen/{P2}", timeout=10000)
+                until(lambda: any(n >= 8 for n in painted(page, FOCUS)), "the focus canvas to paint", 15)
+                page.get_by_role("group", name="Screen view").get_by_role("button", name="Wall").click()
+                page.wait_for_url("**/screen", timeout=10000)
+                until(lambda: page.locator("[data-live-serial]").count() == 4, "the wall tiles again", 15, 0.3)
+            check("a wall tile opens that phone in Focus, and the switch goes back to the wall", wall_tile_opens_focus_and_switch_goes_back)
+
+            def last_view_is_remembered():
+                # Wall was the last view: after a reload the Screen link opens the wall.
+                page.goto(base + "/")
+                page.get_by_role("navigation", name="Main").get_by_role("link", name="Screen").click()
+                page.wait_for_url("**/screen", timeout=10000)
+                # Focus on PF-03 is the last view: after a reload the Screen link opens PF-03.
+                page.get_by_role("group", name="Screen view").get_by_role("button", name="Focus").click()
+                page.wait_for_url("**/screen/*", timeout=10000)
+                page.goto(base + "/")
+                page.get_by_role("navigation", name="Main").get_by_role("link", name="Screen").click()
+                page.wait_for_url("**/screen/*", timeout=10000)
+                return page.url.rsplit("/", 1)[-1]
+            check("the last view (wall or focus) is remembered across a reload", last_view_is_remembered)
+
+            def wall_refits_when_the_window_narrows():
+                page.goto(base + "/screen")
+                until(lambda: page.locator("[data-live-serial]").count() == 4, "the wall tiles", 15, 0.3)
+                try:
+                    page.set_viewport_size({"width": 800, "height": 1100})     # the wall was measured at 1400 wide; the page must follow
+                    until(lambda: page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),
+                          "the page to fit the narrower window (the wall column could not shrink)", 5, 0.2)
+                    box = page.get_by_test_id("wall-box").bounding_box()
+                    assert box["x"] + box["width"] <= 800 + 1, f"the wall is {box['x'] + box['width']:.0f} px wide in an 800 px window"
+                    assert page.locator("[data-live-serial]").count() == 4
+                finally:
+                    page.set_viewport_size({"width": 1400, "height": 1100})
+            check("the wall refits when the window gets narrower", wall_refits_when_the_window_narrows)
+
             # ---- a phone whose scrcpy server crashes at startup (like a Galaxy A10e on Android 9) ----
             def a_crashing_phone_is_explained():
                 (fake / "scrcpy").mkdir(exist_ok=True)
@@ -503,6 +551,14 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
                     tile.hover()
                     until(lambda: tile.locator("canvas").count() == 1, "the hovered tile to go live", 8, 0.2)
                     until(lambda: page.locator("canvas").count() <= 24, "the live count to stay within the budget", 8, 0.2)
+                    page.goto(base + "/screen")
+                    wtiles = page.locator("[data-live-serial]")
+                    until(lambda: wtiles.count() == 40, "40 wall tiles", 40, 0.5)
+                    box = page.get_by_test_id("wall-box")
+                    fits = box.evaluate("el => el.scrollHeight <= el.clientHeight + 1")
+                    assert fits, "the 40-phone wall needs scrolling at 1400 x 1100; it should fit"
+                    until(lambda: page.locator("canvas").count() >= 6, "wall tiles to go live", 20, 0.5)
+                    assert page.locator("canvas").count() <= 24, "more than 24 live tiles on the wall at first"
                     return f"{live} live, {snaps} snapshots, {wall} server sessions of 40 phones; the hovered one went live"
                 finally:
                     devices.write_text(original)
