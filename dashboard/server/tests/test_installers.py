@@ -5,6 +5,7 @@ ahead of PYTHONPATH, so one started from a folder that has its own app.py (or an
 instead of the dashboard's, and the installer stopped at the dashboard step with a Flask import error.
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -80,3 +81,55 @@ def test_pf_dashboard_passwd_ignores_an_app_py_in_the_folder_it_is_run_from(tmp_
     assert DECOY_MESSAGE not in r.stderr + r.stdout
     assert r.returncode == 0, r.stderr
     assert (state / "secrets.json").exists() or any(state.iterdir()), "the password was saved in the state folder"
+
+
+# --- a re-run keeps the dashboard port -------------------------------------------------------------------------
+
+LINUX_INSTALLER = (REPO / "install.sh").read_text()
+
+
+def _unit_the_installer_writes(port: str) -> str:
+    """The pf-dashboard.service text install.sh writes, with its own placeholders filled in."""
+    m = re.search(r"^  write_file /etc/systemd/system/pf-dashboard\.service [^\n]*<<UNIT\n(.*?)^UNIT$", LINUX_INSTALLER, re.M | re.S)
+    assert m, "install.sh no longer writes pf-dashboard.service as one heredoc"
+    return (m.group(1).replace("$DASH_PORT", port).replace("$PF_USER", "lab")
+            .replace("$venv", "/opt/v").replace("$app", "/opt/a").replace("$STATE_DIR", "/var/lib/phonebotfarm")
+            .replace("$CONF", "/etc/phonebotfarm.conf"))
+
+
+def _kept_port(unit_text: str | None, tmp_path: Path) -> str:
+    """Runs install.sh's own unit_port function against a unit file (or none) and returns what it prints."""
+    m = re.search(r"^unit_port\(\) \{\n.*?^\}\n", LINUX_INSTALLER, re.M | re.S)
+    assert m, "install.sh has no unit_port() function"
+    unit = tmp_path / "pf-dashboard.service"
+    if unit_text is not None:
+        unit.write_text(unit_text)
+    out = subprocess.run([shutil.which("bash"), "-c", f'DASH_UNIT="$1"\n{m.group(0)}\nunit_port', "bash", str(unit)],
+                         capture_output=True, text=True, timeout=20)
+    assert out.returncode == 0, out.stderr
+    return out.stdout.strip()
+
+
+def test_a_rerun_keeps_the_port_the_dashboard_already_uses(tmp_path):
+    """Same as the Mac installer: running install.sh again without --dashboard-port must not move the dashboard to 8080."""
+    assert _kept_port(_unit_the_installer_writes("8090"), tmp_path) == "8090"
+    assert _kept_port(_unit_the_installer_writes("8080"), tmp_path) == "8080"
+    assert _kept_port(_unit_the_installer_writes("443"), tmp_path) == "443"
+
+
+def test_no_unit_or_an_odd_one_keeps_nothing(tmp_path):
+    assert _kept_port(None, tmp_path) == ""
+    assert _kept_port("[Service]\nExecStart=/bin/true\n", tmp_path) == ""
+    assert _kept_port("[Service]\nExecStart=/opt/v/bin/uvicorn app.main:app --port 99999999 --log-level warning\n", tmp_path) == "", \
+        "more than five digits is not a port"
+    assert _kept_port("[Service]\n# ExecStart=/x --port 9000\nExecStart=/x --port 8123", tmp_path) == "8123", "a comment is not the command"
+
+
+def test_an_explicit_dashboard_port_still_wins_over_the_kept_one():
+    parse = LINUX_INSTALLER[LINUX_INSTALLER.index("parse_args() {"):]
+    parse = parse[: parse.index("\n}\n")]
+    assert "--dashboard-port) DASH_PORT=$2; DASH_PORT_GIVEN=1;" in parse
+    assert re.search(r'\[ "\$DASH_PORT_GIVEN" = 0 \][^\n]*unit_port', parse), "the kept port is only used without the flag"
+    assert parse.index("unit_port") > parse.index("done"), "the kept port is read after all the flags are parsed"
+    assert parse.index("unit_port") < parse.index("--dashboard-port needs a port number"), "and it is validated like any port"
+    assert "a re-run keeps the port" in LINUX_INSTALLER, "--help says so"

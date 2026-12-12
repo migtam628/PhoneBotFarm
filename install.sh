@@ -34,7 +34,8 @@ CONF="/etc/phonebotfarm.conf"
 LOG="/tmp/phonebotfarm-install.log"
 
 DO_UPGRADE=1 DO_TAILSCALE=1 DO_STF=1 DO_DASHBOARD=1 DO_MAESTRO=1 ASSUME_YES=0 DRY_RUN=0 REBOOT=ask
-DASH_PORT=8080 DASH_PASSWORD=${PF_DASHBOARD_PASSWORD:-} DASH_GENERATED="" STATE_DIR=/var/lib/phonebotfarm
+DASH_PORT=8080 DASH_PORT_GIVEN=0 DASH_PASSWORD=${PF_DASHBOARD_PASSWORD:-} DASH_GENERATED="" STATE_DIR=/var/lib/phonebotfarm
+DASH_UNIT=/etc/systemd/system/pf-dashboard.service
 PF_USER="" STF_IP="" NEW_HOSTNAME="" ALERT_URL_ARG="" EXPECTED=10
 TS_AUTHKEY=${TS_AUTHKEY:-}
 STEP=0 TOTAL=12 NEED_REBOOT=0 NEED_RELOGIN=0
@@ -55,7 +56,7 @@ Usage: install.sh [options]
   --no-stf             skip Docker and the STF device lab
   --no-dashboard       skip the PhoneBotFarm dashboard
   --no-maestro         skip Java and Maestro (UI test runs)
-  --dashboard-port N   port for the dashboard (default 8080)
+  --dashboard-port N   port for the dashboard (default 8080; a re-run keeps the port it already uses)
   --dashboard-password PW  set the dashboard password without asking (or set PF_DASHBOARD_PASSWORD)
   --no-tailscale       skip Tailscale
   --no-upgrade         skip "apt upgrade" (still installs what's needed)
@@ -123,6 +124,12 @@ lan_ip() {
 }
 
 # ------------------------------------------------------------------ steps
+# The port the installed dashboard service already listens on (nothing when there is none).
+unit_port() {
+  [ -r "$DASH_UNIT" ] || return 0
+  sed -n 's|^ExecStart=.* --port \([0-9]\{1,5\}\)\([^0-9].*\)\{0,1\}$|\1|p' "$DASH_UNIT" | head -n 1
+}
+
 parse_args() {
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -135,7 +142,7 @@ parse_args() {
       --no-stf) DO_STF=0; shift ;;
       --no-dashboard) DO_DASHBOARD=0; shift ;;
       --no-maestro) DO_MAESTRO=0; shift ;;
-      --dashboard-port) DASH_PORT=$2; shift 2 ;;
+      --dashboard-port) DASH_PORT=$2; DASH_PORT_GIVEN=1; shift 2 ;;
       --dashboard-password) DASH_PASSWORD=$2; shift 2 ;;
       --no-tailscale) DO_TAILSCALE=0; shift ;;
       --no-upgrade) DO_UPGRADE=0; shift ;;
@@ -147,6 +154,8 @@ parse_args() {
       *) usage >&2; die "Unknown option: $1" ;;
     esac
   done
+  # A re-run keeps the port the dashboard already uses, unless --dashboard-port says otherwise.
+  if [ "$DASH_PORT_GIVEN" = 0 ]; then kept=$(unit_port); [ -z "$kept" ] || DASH_PORT=$kept; fi
   [[ "$EXPECTED" =~ ^[0-9]+$ ]] || die "--phones needs a number."
   [[ "$DASH_PORT" =~ ^[0-9]+$ ]] && [ "$DASH_PORT" -ge 1 ] && [ "$DASH_PORT" -le 65535 ] || die "--dashboard-port needs a port number."
   [ -z "$DASH_PASSWORD" ] || [ ${#DASH_PASSWORD} -ge 8 ] || die "The dashboard password needs at least 8 characters."

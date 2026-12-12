@@ -62,7 +62,7 @@ It asks for your sudo password once, takes a few minutes, and does guide section
 | Dashboard | The PhoneBotFarm control panel at `http://HOST-IP:8080`, behind a password ([details below](#the-dashboard)) |
 | STF device lab | Docker plus DeviceFarmer STF at `http://HOST-IP:7100` (optional, skip with `--no-stf`) |
 
-You can run it again at any time. It skips steps that are already done, keeps your files and settings, and updates adb to the newest version. Useful options:
+You can run it again at any time. It skips steps that are already done, keeps your files and settings (including the dashboard port it already uses, unless you pass `--dashboard-port`), and updates adb to the newest version. Useful options:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/migtam628/PhoneBotFarm/main/install.sh | bash -s -- --help
