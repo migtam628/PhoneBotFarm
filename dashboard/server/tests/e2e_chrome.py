@@ -482,6 +482,20 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
                 return page.url.rsplit("/", 1)[-1]
             check("the last view (wall or focus) is remembered across a reload", last_view_is_remembered)
 
+            def wall_refits_when_the_window_narrows():
+                page.goto(base + "/screen")
+                until(lambda: page.locator("[data-live-serial]").count() == 4, "the wall tiles", 15, 0.3)
+                try:
+                    page.set_viewport_size({"width": 800, "height": 1100})     # the wall was measured at 1400 wide; the page must follow
+                    until(lambda: page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),
+                          "the page to fit the narrower window (the wall column could not shrink)", 5, 0.2)
+                    box = page.get_by_test_id("wall-box").bounding_box()
+                    assert box["x"] + box["width"] <= 800 + 1, f"the wall is {box['x'] + box['width']:.0f} px wide in an 800 px window"
+                    assert page.locator("[data-live-serial]").count() == 4
+                finally:
+                    page.set_viewport_size({"width": 1400, "height": 1100})
+            check("the wall refits when the window gets narrower", wall_refits_when_the_window_narrows)
+
             # ---- a phone whose scrcpy server crashes at startup (like a Galaxy A10e on Android 9) ----
             def a_crashing_phone_is_explained():
                 (fake / "scrcpy").mkdir(exist_ok=True)

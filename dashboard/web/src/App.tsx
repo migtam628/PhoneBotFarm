@@ -103,7 +103,7 @@ function Shell({ session, onSignOut }: { session: Session; onSignOut: () => void
           <p className="mt-1">Dashboard {session.version}</p>
         </div>
       </aside>
-      <main className={`mx-auto w-full px-4 pt-5 pb-28 sm:px-6 md:py-8 ${wall ? "" : "max-w-[1180px]"}`}>{page}</main>
+      <main className={`mx-auto w-full min-w-0 px-4 pt-5 pb-28 sm:px-6 md:py-8 ${wall ? "" : "max-w-[1180px]"}`}>{page}</main>
       <nav className="fixed inset-x-0 bottom-0 z-30 flex border-t border-line bg-panel/95 backdrop-blur md:hidden" aria-label="Main">
         {NAV.filter((n) => !n.desktopOnly).map((n) => (
           <NavLink key={n.to} {...n} active={n.to === section} compact />
