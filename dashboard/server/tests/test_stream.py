@@ -640,7 +640,9 @@ def test_sync_ignored_from_wall_viewer_and_unknown_serial(stream_lab):
         await wall.send({"t": "sync", "serials": [P3]})
         await asyncio.sleep(0.5)
         assert all(s["serial"] != P3 for s in stream.sessions())               # nothing was started for it
-        assert wall.queued() < 100 and not any(is_sync(i) for i in [await wall.next() for _ in range(min(wall.queued(), 5))])
+        # Whatever is queued for the wall viewer, none of it is a sync event. (The queue's length is no check: an unread
+        # viewer's queue cycles between 0 and VIEWER_QUEUE by design, so any bound on it fails some of the time.)
+        assert not any(is_sync(i) for i in [await wall.next() for _ in range(wall.queued())])
         leader = await main_screen(P1)
         await leader.send({"t": "sync", "serials": ["NOSUCHPHONE", P1, P1]})   # own serial is ignored
         ev = (await until(leader, is_sync))[-1]
