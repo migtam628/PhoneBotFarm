@@ -8,6 +8,7 @@ import plistlib
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -80,6 +81,6 @@ def test_the_build_script_is_careful_and_builds_for_older_macs():
             assert ":?" in line, f"an rm -r without a guarded path: {line.strip()}"
 
 
-@pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="needs a real bash and LF line endings (Windows checkouts have neither)")
 def test_the_build_script_parses():
     subprocess.run(["bash", "-n", str(APP / "build.sh")], check=True)
