@@ -5,7 +5,8 @@
 #   adb from Google, Python automation env, pf-* commands, the PhoneBotFarm dashboard
 #   (port 8080, starts at boot without anyone logged in), Maestro for UI tests,
 #   no-sleep power settings, Tailscale, and a menu-bar app (PhoneBotFarm.app) that shows whether the
-#   dashboard is running and opens, restarts and updates it.
+#   dashboard is running and opens, restarts and updates it. If you have built PhoneBotFarm Desktop
+#   (desktop/build-mac.sh), running this again updates that app too.
 # The Linux installer (install.sh) also sets up STF; on macOS the dashboard's Screen
 # page does that job.
 #
@@ -50,11 +51,11 @@ LOG_DIR="/Library/Logs/PhoneBotFarm"
 PLIST="/Library/LaunchDaemons/com.phonebotfarm.dashboard.plist"
 LOG="/tmp/phonebotfarm-install.log"
 
-DO_TAILSCALE=1 DO_DASHBOARD=1 DO_MAESTRO=1 DO_APP=1 ASSUME_YES=0 DRY_RUN=0
+DO_TAILSCALE=1 DO_DASHBOARD=1 DO_MAESTRO=1 DO_APP=1 DO_DESKTOP=auto ASSUME_YES=0 DRY_RUN=0
 DASH_PORT=8080 DASH_PORT_GIVEN=0 DASH_PASSWORD=${PF_DASHBOARD_PASSWORD:-} DASH_GENERATED=""
 PF_USER="" NEW_HOSTNAME="" ALERT_URL_ARG="" EXPECTED=10
 TS_AUTHKEY=${TS_AUTHKEY:-}
-STEP=0 TOTAL=12
+STEP=0 TOTAL=13
 WARNINGS=()
 
 usage() {
@@ -70,6 +71,8 @@ Usage: install-mac.sh [options]
   --no-dashboard       skip the PhoneBotFarm dashboard
   --no-maestro         skip Java and Maestro (UI test runs)
   --no-app             skip the menu-bar app (PhoneBotFarm.app in Applications)
+  --desktop            also build PhoneBotFarm Desktop (the Tauri app) when it isn't installed yet; needs Rust
+  --no-desktop         leave PhoneBotFarm Desktop alone (an installed copy is otherwise rebuilt on every run)
   --dashboard-port N   port for the dashboard (default 8080; a re-run keeps the port it already uses)
   --dashboard-password PW  set the dashboard password without asking (or set PF_DASHBOARD_PASSWORD)
   --no-tailscale       skip Tailscale
@@ -148,6 +151,8 @@ parse_args() {
       --no-dashboard) DO_DASHBOARD=0; shift ;;
       --no-maestro) DO_MAESTRO=0; shift ;;
       --no-app) DO_APP=0; shift ;;
+      --desktop) DO_DESKTOP=1; shift ;;
+      --no-desktop) DO_DESKTOP=0; shift ;;
       --dashboard-port) DASH_PORT=$2; DASH_PORT_GIVEN=1; shift 2 ;;
       --dashboard-password) DASH_PASSWORD=$2; shift 2 ;;
       --no-tailscale) DO_TAILSCALE=0; shift ;;
@@ -587,6 +592,34 @@ step_app() {
   if [ "$ASSUME_YES" != 1 ] && has_tty; then open "$APP_PATH" >/dev/null 2>&1 || true; fi
 }
 
+# PhoneBotFarm Desktop (the Tauri app, in ~/Applications) is opt-in: it is built from source with Rust, which takes
+# minutes the first time. Once someone has built it, every run of this installer rebuilds it from the same sources
+# as the dashboard, so one command updates both. --desktop builds it for the first time.
+step_desktop() {
+  step "PhoneBotFarm Desktop app"
+  local app="$HOME/Applications/PhoneBotFarm Desktop.app" script="$SRC_DIR/desktop/build-mac.sh" was_running=0
+  if [ "$DO_DESKTOP" = 0 ]; then info "Skipped (--no-desktop)"; return; fi
+  if [ "$DO_DESKTOP" = auto ] && [ ! -d "$app" ]; then
+    info "Not installed on this Mac, so nothing to update. To add it, run this installer with --desktop."
+    return
+  fi
+  if [ ! -f "$script" ]; then warn "The desktop app's build script is missing from $SRC_DIR/desktop."; return; fi
+  if ! have cargo && [ ! -x "$HOME/.cargo/bin/cargo" ]; then
+    warn "The desktop app is built with Rust, which isn't installed. Install it with: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   then run this installer again (or leave the app alone with --no-desktop)."
+    return
+  fi
+  pgrep -f "$app/Contents/MacOS/phonebotfarm-desktop" >/dev/null 2>&1 && was_running=1
+  info "Building it from this version's sources (the first build takes several minutes, later ones are quick)..."
+  # The app's Update item runs the installer it was built with, so give it this installer's address.
+  if quiet env PF_INSTALLER_URL="${PF_INSTALLER_URL:-$INSTALLER_URL}" "$script"; then
+    ok "Updated $app"
+  else
+    warn "The desktop app didn't build (the dashboard is not affected). Details: $LOG.detail"
+  fi
+  # The build closes a running copy; bring it back, new version if it built, the old one if it did not.
+  if [ "$was_running" = 1 ] && [ -d "$app" ]; then run open "$app" || true; fi
+}
+
 step_tailscale() {
   step "Tailscale (remote access without opening ports)"
   if [ "$DO_TAILSCALE" != 1 ]; then info "Skipped (--no-tailscale)"; return; fi
@@ -720,6 +753,7 @@ main() {
   step_dashboard
   step_scrcpy
   step_app
+  step_desktop
   step_tailscale
   step_check
   summary

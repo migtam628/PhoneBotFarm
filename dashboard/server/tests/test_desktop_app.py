@@ -7,9 +7,13 @@ files the bundle needs.
 import json
 import plistlib
 import re
+import shutil
 import struct
+import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parents[3]
 DESKTOP = REPO / "desktop"
@@ -116,3 +120,134 @@ def test_the_build_script_builds_in_a_copy_it_can_write_to():
     assert re.search(r'^rsync [^\n]*--exclude /target [^\n]*"\$here/" "\$work/"$', script, re.M), "it copies the folder first"
     assert re.search(r'^cd "\$work"$', script, re.M), "and builds there, not in the folder it was started from"
     assert "chmod -R u+w" in script, "a copy of a read-only folder is read-only too"
+
+
+# ---- the installer keeps the desktop app up to date too, so one command updates everything ----
+
+def installer_function(name: str) -> str:
+    """The text of one function of install-mac.sh (one-line or multi-line), to run it on its own."""
+    m = re.search(rf"^{name}\(\)[^\n]*\{{[^\n]*\n", INSTALLER, re.M)
+    assert m, f"install-mac.sh has no {name}()"
+    if m.group(0).rstrip().endswith("}"):
+        return m.group(0)
+    end = re.search(r"^\}\n", INSTALLER[m.start():], re.M)
+    assert end, f"{name}() never ends"
+    return INSTALLER[m.start(): m.start() + end.end()]
+
+
+INSTALLER_ADDRESS = "https://example.com/install-mac.sh"
+# These run the installer's shell function. The installer is for macOS, and CI runs them there and on Linux.
+needs_bash = pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="runs a shell function with POSIX paths")
+
+
+def run_step_desktop(tmp_path, *, mode="auto", installed=False, running=False, build_ok=True, cargo=True, dry_run=0):
+    """Runs install-mac.sh's step_desktop() with its real helpers and stand-ins for the build script and the system tools."""
+    home, src, tools = tmp_path / "home", tmp_path / "src", tmp_path / "tools"
+    for d in (home, src / "desktop", tools):
+        d.mkdir(parents=True)
+    calls, app = tmp_path / "calls", home / "Applications" / f"{CONF['productName']}.app"
+    if installed:
+        app.mkdir(parents=True)
+
+    def tool(path: Path, body: str):
+        path.write_text("#!/bin/bash\n" + body, encoding="utf-8")
+        path.chmod(0o755)
+
+    tool(src / "desktop" / "build-mac.sh", f'echo "build $PF_INSTALLER_URL" >> "{calls}"\n' + (
+        f'mkdir -p "{app}"\n' if build_ok else 'echo "error: the build broke" >&2\nexit 1\n'))
+    tool(tools / "pgrep", f"exit {0 if running else 1}\n")
+    tool(tools / "open", f'echo "open $*" >> "{calls}"\n')
+    if cargo:
+        tool(tools / "cargo", "exit 0\n")
+    helpers = "".join(installer_function(n) for n in ("run", "root", "quiet", "have"))
+    harness = f"""
+set -Eeo pipefail
+HOME="{home}"; SRC_DIR="{src}"; DO_DESKTOP={mode}; DRY_RUN={dry_run}; LOG="{tmp_path}/install.log"; WARNINGS=()
+INSTALLER_URL="{INSTALLER_ADDRESS}"
+step() {{ echo "STEP $*"; }}
+info() {{ echo "INFO $*"; }}
+ok()   {{ echo "OK $*"; }}
+warn() {{ echo "WARN $*"; WARNINGS+=("$*"); }}
+{helpers}
+{installer_function("step_desktop")}
+step_desktop
+echo DONE
+"""
+    env = {"PATH": f"{tools}:/usr/bin:/bin", "HOME": str(home)}
+    result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, env=env, timeout=60)
+    done = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+    return result, done, app
+
+
+@needs_bash
+def test_the_installer_rebuilds_the_desktop_app_that_is_already_installed(tmp_path):
+    result, calls, app = run_step_desktop(tmp_path, installed=True)
+    assert result.returncode == 0 and "DONE" in result.stdout, result.stdout + result.stderr
+    assert calls == [f"build {INSTALLER_ADDRESS}"], f"expected one build, for the app's Update item to use this installer's address, and no relaunch of an app that was not running: {calls}"
+    assert "OK" in result.stdout and "WARN" not in result.stdout, result.stdout
+
+
+@needs_bash
+def test_the_installer_does_not_add_the_desktop_app_to_a_mac_that_never_had_it(tmp_path):
+    result, calls, _ = run_step_desktop(tmp_path, installed=False)
+    assert result.returncode == 0 and "DONE" in result.stdout, result.stdout + result.stderr
+    assert calls == [], "a Mac that never tried the desktop app should not get a multi-minute Rust build"
+    assert "--desktop" in result.stdout, "it should say how to add the app"
+
+
+@needs_bash
+def test_desktop_flag_builds_it_for_the_first_time_and_no_desktop_skips_it(tmp_path):
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    result, calls, _ = run_step_desktop(first, installed=False, mode=1)
+    assert result.returncode == 0 and calls == [f"build {INSTALLER_ADDRESS}"], (result.stdout, calls)
+    result, calls, _ = run_step_desktop(second, installed=True, mode=0)
+    assert result.returncode == 0 and calls == [] and "--no-desktop" in result.stdout, (result.stdout, calls)
+
+
+@needs_bash
+def test_the_desktop_app_comes_back_when_it_was_running(tmp_path):
+    result, calls, app = run_step_desktop(tmp_path, installed=True, running=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == [f"build {INSTALLER_ADDRESS}", f"open {app}"], f"build first, then open the new app: {calls}"
+
+
+@needs_bash
+def test_a_desktop_build_that_fails_is_a_warning_and_the_running_app_comes_back(tmp_path):
+    result, calls, app = run_step_desktop(tmp_path, installed=True, running=True, build_ok=False)
+    assert result.returncode == 0 and "DONE" in result.stdout, "the dashboard update must not stop because the desktop app did not build"
+    assert "WARN" in result.stdout and "dashboard is not affected" in result.stdout, result.stdout
+    assert calls == [f"build {INSTALLER_ADDRESS}", f"open {app}"], f"the app that was running should be reopened: {calls}"
+
+
+@needs_bash
+def test_without_rust_the_desktop_step_says_so_and_does_not_try(tmp_path):
+    result, calls, _ = run_step_desktop(tmp_path, installed=True, cargo=False)
+    assert result.returncode == 0 and "DONE" in result.stdout, result.stdout + result.stderr
+    assert calls == [] and "WARN" in result.stdout and "rustup" in result.stdout, (result.stdout, calls)
+
+
+@needs_bash
+def test_a_dry_run_builds_and_opens_nothing(tmp_path):
+    result, calls, _ = run_step_desktop(tmp_path, installed=True, running=True, dry_run=1)
+    assert result.returncode == 0 and "DONE" in result.stdout, result.stdout + result.stderr
+    assert calls == [], f"a dry run changed something: {calls}"
+
+
+def test_the_installer_offers_both_desktop_options_and_counts_its_steps():
+    usage = installer_function("usage")
+    assert "--desktop " in usage and "--no-desktop " in usage
+    assert re.search(r"^\s+--desktop\) DO_DESKTOP=1; shift ;;$", INSTALLER, re.M)
+    assert re.search(r"^\s+--no-desktop\) DO_DESKTOP=0; shift ;;$", INSTALLER, re.M)
+    assert re.search(r"\bDO_DESKTOP=auto\b", INSTALLER), "by default the app is rebuilt only when it is installed"
+    main = installer_function("main")
+    steps = re.findall(r"^  (step_\w+)$", main, re.M)
+    assert re.search(r"^STEP=0 TOTAL=(\d+)$", INSTALLER, re.M).group(1) == str(len(steps)), "the [n/N] counter must match the steps run"
+    assert steps.index("step_desktop") == steps.index("step_app") + 1
+
+
+def test_the_installer_looks_for_the_desktop_app_where_its_build_script_puts_it():
+    build = (DESKTOP / "build-mac.sh").read_text(encoding="utf-8")
+    assert re.search(r'^out=\$\{1:-\$HOME/Applications\}$', build, re.M)
+    assert f'$HOME/Applications/{CONF["productName"]}.app' in installer_function("step_desktop")
