@@ -1,0 +1,10 @@
+[package]
+name = "phonebotfarm-core"
+version = "1.0.0"
+edition = "2021"
+description = "The logic of the PhoneBotFarm desktop app, kept free of windows so it can be tested anywhere"
+publish = false
+
+[dependencies]
+plist = "1"
+url = "2"

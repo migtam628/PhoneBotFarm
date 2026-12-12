@@ -292,6 +292,7 @@ dashboard/
   dev/demo.py      the dashboard with a simulated 10-phone lab
 mac/pf-view.sh     view a phone from your Mac over SSH
 mac/app/          PhoneBotFarm.app, the menu-bar app install-mac.sh builds (Swift)
+desktop/          PhoneBotFarm Desktop, a Tauri tray app and window for the dashboard (Mac first; see desktop/README.md)
 windows/pf-view.ps1  the same from a Windows PC
 docs/              the three PDFs, and dashboard screenshots
 equipment/         equipment.csv

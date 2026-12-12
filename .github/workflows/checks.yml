@@ -109,6 +109,62 @@ jobs:
         run: |
           if mac/app/build.sh "$RUNNER_TEMP/bad" http://example.com/install.sh; then echo "an http address was accepted"; exit 1; fi
 
+  desktop-core:
+    name: Desktop app logic (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v6
+      - name: Rust tests for the logic the desktop app is built on
+        working-directory: desktop
+        run: cargo test --locked -p phonebotfarm-core
+
+  desktop-mac:
+    name: Desktop app builds (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build PhoneBotFarm Desktop.app with the script people run, from a folder it can't write to (the installer's is root's)
+        run: |
+          mkdir "$RUNNER_TEMP/readonly"
+          cp -R desktop "$RUNNER_TEMP/readonly/desktop"
+          chmod -R a-w "$RUNNER_TEMP/readonly"
+          "$RUNNER_TEMP/readonly/desktop/build-mac.sh" "$RUNNER_TEMP/apps"
+          chmod -R u+w "$RUNNER_TEMP/readonly"
+      - name: The bundle is signed, built for macOS 12 and a menu-bar app
+        run: |
+          app="$RUNNER_TEMP/apps/PhoneBotFarm Desktop.app"
+          codesign --verify --strict "$app"
+          test -f "$app/Contents/Resources/icon.icns"
+          plutil -extract LSUIElement raw -o - "$app/Contents/Info.plist" | grep -qx true
+          plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist" | grep -qx com.phonebotfarm.desktop
+          otool -l "$app/Contents/MacOS/phonebotfarm-desktop" | grep -Eq 'minos 12\.0|version 12\.0'
+      - name: The app starts, stays up, and asks the dashboard on this computer whether it is running
+        run: |
+          cat > fake_dashboard.py <<'PY'
+          import http.server, sys
+          class H(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  sys.stderr.write("GET " + self.path + "\n"); sys.stderr.flush()
+                  self.send_response(200 if self.path == "/api/session" else 404)
+                  self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", "2"); self.end_headers()
+                  self.wfile.write(b"{}")
+              def log_message(self, *a): pass
+          http.server.HTTPServer(("127.0.0.1", 8080), H).serve_forever()
+          PY
+          python3 fake_dashboard.py 2> dashboard-requests.log & dash=$!
+          sleep 1
+          "$RUNNER_TEMP/apps/PhoneBotFarm Desktop.app/Contents/MacOS/phonebotfarm-desktop" > app.log 2>&1 & app=$!
+          trap 'kill "$app" "$dash" 2>/dev/null || true' EXIT
+          sleep 9
+          kill -0 "$app" || { cat app.log; exit 1; }
+          grep -q 'GET /api/session' dashboard-requests.log || { echo "the app never asked the dashboard"; cat app.log; exit 1; }
+          cat app.log
+
   install:
     name: Real install on Ubuntu 24.04
     runs-on: ubuntu-24.04

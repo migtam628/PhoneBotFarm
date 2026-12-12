@@ -9,3 +9,8 @@ dashboard/server/.venv/
 dashboard/web/node_modules/
 !docs/dashboard/*.png
 !dashboard/web/dist/**
+
+# Desktop app (Tauri)
+desktop/target/
+!desktop/src-tauri/icons/*.png
+desktop/src-tauri/gen/
