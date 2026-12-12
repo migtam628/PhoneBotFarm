@@ -5,8 +5,8 @@
 #   adb from Google, Python automation env, pf-* commands, the PhoneBotFarm dashboard
 #   (port 8080, starts at boot without anyone logged in), Maestro for UI tests,
 #   no-sleep power settings, Tailscale, and a menu-bar app (PhoneBotFarm.app) that shows whether the
-#   dashboard is running and opens, restarts and updates it. If you have built PhoneBotFarm Desktop
-#   (desktop/build-mac.sh), running this again updates that app too.
+#   dashboard is running and opens, restarts and updates it, and PhoneBotFarm Desktop.app (the same in a
+#   window of its own, with a Full screen item), built on this Mac. Running this again updates both.
 # The Linux installer (install.sh) also sets up STF; on macOS the dashboard's Screen
 # page does that job.
 #
@@ -24,6 +24,7 @@ REPO_URL="https://github.com/migtam628/PhoneBotFarm.git"
 BRANCH="${PBF_BRANCH:-main}"
 INSTALLER_URL="https://raw.githubusercontent.com/migtam628/PhoneBotFarm/$BRANCH/install-mac.sh"
 APP_PATH="/Applications/PhoneBotFarm.app"
+DESKTOP_APP_PATH="/Applications/PhoneBotFarm Desktop.app"
 INSTALL_DIR="/opt/phonebotfarm"
 PT_URL="https://dl.google.com/android/repository/platform-tools-latest-darwin.zip"
 # Maestro (UI tests). Pinned and checked: update all three together, and in install.sh and install.ps1.
@@ -51,7 +52,7 @@ LOG_DIR="/Library/Logs/PhoneBotFarm"
 PLIST="/Library/LaunchDaemons/com.phonebotfarm.dashboard.plist"
 LOG="/tmp/phonebotfarm-install.log"
 
-DO_TAILSCALE=1 DO_DASHBOARD=1 DO_MAESTRO=1 DO_APP=1 DO_DESKTOP=auto ASSUME_YES=0 DRY_RUN=0
+DO_TAILSCALE=1 DO_DASHBOARD=1 DO_MAESTRO=1 DO_APP=1 DO_DESKTOP=1 ASSUME_YES=0 DRY_RUN=0
 DASH_PORT=8080 DASH_PORT_GIVEN=0 DASH_PASSWORD=${PF_DASHBOARD_PASSWORD:-} DASH_GENERATED=""
 PF_USER="" NEW_HOSTNAME="" ALERT_URL_ARG="" EXPECTED=10
 TS_AUTHKEY=${TS_AUTHKEY:-}
@@ -71,8 +72,7 @@ Usage: install-mac.sh [options]
   --no-dashboard       skip the PhoneBotFarm dashboard
   --no-maestro         skip Java and Maestro (UI test runs)
   --no-app             skip the menu-bar app (PhoneBotFarm.app in Applications)
-  --desktop            also build PhoneBotFarm Desktop (the Tauri app) when it isn't installed yet; needs Rust
-  --no-desktop         leave PhoneBotFarm Desktop alone (an installed copy is otherwise rebuilt on every run)
+  --no-desktop         skip the desktop app (PhoneBotFarm Desktop.app in Applications, built here; Rust is installed for it)
   --dashboard-port N   port for the dashboard (default 8080; a re-run keeps the port it already uses)
   --dashboard-password PW  set the dashboard password without asking (or set PF_DASHBOARD_PASSWORD)
   --no-tailscale       skip Tailscale
@@ -151,7 +151,7 @@ parse_args() {
       --no-dashboard) DO_DASHBOARD=0; shift ;;
       --no-maestro) DO_MAESTRO=0; shift ;;
       --no-app) DO_APP=0; shift ;;
-      --desktop) DO_DESKTOP=1; shift ;;
+      --desktop) DO_DESKTOP=1; shift ;;   # the default; still accepted so commands written before it was one keep working
       --no-desktop) DO_DESKTOP=0; shift ;;
       --dashboard-port) DASH_PORT=$2; DASH_PORT_GIVEN=1; shift 2 ;;
       --dashboard-password) DASH_PASSWORD=$2; shift 2 ;;
@@ -592,32 +592,75 @@ step_app() {
   if [ "$ASSUME_YES" != 1 ] && has_tty; then open "$APP_PATH" >/dev/null 2>&1 || true; fi
 }
 
-# PhoneBotFarm Desktop (the Tauri app, in ~/Applications) is opt-in: it is built from source with Rust, which takes
-# minutes the first time. Once someone has built it, every run of this installer rebuilds it from the same sources
-# as the dashboard, so one command updates both. --desktop builds it for the first time.
+# Rust, which the desktop app is built with: rustup's own installer for this Mac's CPU, checked against the checksum Rust
+# publishes next to it, installed into ~/.cargo and ~/.rustup. Your shell profile is left alone (build-mac.sh finds
+# ~/.cargo/bin by itself). Returns 1, after saying why, when Rust can't be had.
+install_rust() {
+  local triple base tmp want got
+  case "$ARCH" in
+    arm64) triple=aarch64-apple-darwin ;;
+    x86_64) triple=x86_64-apple-darwin ;;
+    *) warn "There is no Rust installer for a $ARCH Mac, so the desktop app can't be built."; return 1 ;;
+  esac
+  info "Installing Rust (one time, into ~/.cargo): it builds the desktop app."
+  if [ "$DRY_RUN" = 1 ]; then info "Dry run: would download rustup-init for $triple, check its checksum and run it."; return 0; fi
+  base="https://static.rust-lang.org/rustup/dist/$triple"
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/phonebotfarm-rust.XXXXXX")
+  if ! quiet curl -fsSL -o "$tmp/rustup-init" "$base/rustup-init" || ! quiet curl -fsSL -o "$tmp/rustup-init.sha256" "$base/rustup-init.sha256"; then
+    warn "Couldn't download Rust's installer, so the desktop app wasn't built. Run this installer again when you're online."
+    rm -rf "${tmp:?}"; return 1
+  fi
+  want=$(awk '{ print $1; exit }' "$tmp/rustup-init.sha256")
+  got=$(shasum -a 256 "$tmp/rustup-init" | awk '{ print $1 }')
+  if [ -z "$want" ] || [ "$want" != "$got" ]; then
+    warn "Rust's installer didn't match the checksum Rust publishes for it, so it was not run and the desktop app wasn't built."
+    rm -rf "${tmp:?}"; return 1
+  fi
+  chmod +x "$tmp/rustup-init"
+  if ! quiet "$tmp/rustup-init" -y --profile minimal --no-modify-path; then
+    warn "Rust didn't install, so the desktop app wasn't built. Details: $LOG.detail"
+    rm -rf "${tmp:?}"; return 1
+  fi
+  rm -rf "${tmp:?}"
+  ok "Installed Rust in ~/.cargo"
+}
+
+# PhoneBotFarm Desktop: the Tauri app that opens the dashboard in a window of its own (with a Full screen item), built on
+# this Mac from the same sources as the dashboard, so one run of this installer updates both. It goes in /Applications
+# next to PhoneBotFarm.app. A failure here is a warning: the dashboard is already updated.
 step_desktop() {
   step "PhoneBotFarm Desktop app"
-  local app="$HOME/Applications/PhoneBotFarm Desktop.app" script="$SRC_DIR/desktop/build-mac.sh" was_running=0
-  if [ "$DO_DESKTOP" = 0 ]; then info "Skipped (--no-desktop)"; return; fi
-  if [ "$DO_DESKTOP" = auto ] && [ ! -d "$app" ]; then
-    info "Not installed on this Mac, so nothing to update. To add it, run this installer with --desktop."
-    return
-  fi
+  local script="$SRC_DIR/desktop/build-mac.sh" old="$HOME/Applications/PhoneBotFarm Desktop.app" exe=Contents/MacOS/phonebotfarm-desktop
+  local tmp was_running=0 had=0
+  if [ "$DO_DESKTOP" != 1 ]; then info "Skipped (--no-desktop)"; return; fi
   if [ ! -f "$script" ]; then warn "The desktop app's build script is missing from $SRC_DIR/desktop."; return; fi
-  if ! have cargo && [ ! -x "$HOME/.cargo/bin/cargo" ]; then
-    warn "The desktop app is built with Rust, which isn't installed. Install it with: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   then run this installer again (or leave the app alone with --no-desktop)."
+  if ! xcode-select -p >/dev/null 2>&1; then
+    warn "The desktop app needs Apple's command-line tools to build. Run: xcode-select --install, then run this installer again (or skip the app with --no-desktop)."
     return
   fi
-  pgrep -f "$app/Contents/MacOS/phonebotfarm-desktop" >/dev/null 2>&1 && was_running=1
+  if ! have cargo && [ ! -x "$HOME/.cargo/bin/cargo" ]; then install_rust || return 0; fi
+  [ -d "$DESKTOP_APP_PATH" ] && had=1
+  pgrep -f "PhoneBotFarm Desktop.app/$exe" >/dev/null 2>&1 && was_running=1
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/phonebotfarm-desktop.XXXXXX")
   info "Building it from this version's sources (the first build takes several minutes, later ones are quick)..."
   # The app's Update item runs the installer it was built with, so give it this installer's address.
-  if quiet env PF_INSTALLER_URL="${PF_INSTALLER_URL:-$INSTALLER_URL}" "$script"; then
-    ok "Updated $app"
-  else
+  if ! quiet env PF_INSTALLER_URL="${PF_INSTALLER_URL:-$INSTALLER_URL}" "$script" "$tmp"; then
     warn "The desktop app didn't build (the dashboard is not affected). Details: $LOG.detail"
+    rm -rf "${tmp:?}"
+    return 0
   fi
-  # The build closes a running copy; bring it back, new version if it built, the old one if it did not.
-  if [ "$was_running" = 1 ] && [ -d "$app" ]; then run open "$app" || true; fi
+  if [ "$had" = 1 ]; then run pkill -f "$DESKTOP_APP_PATH/$exe" || true; fi
+  root rm -rf "${DESKTOP_APP_PATH:?}"
+  root cp -R "$tmp/PhoneBotFarm Desktop.app" "$DESKTOP_APP_PATH"
+  rm -rf "${tmp:?}"
+  # Building by hand with desktop/build-mac.sh and no folder leaves a copy in ~/Applications. This one replaces it.
+  if [ -d "$old" ]; then
+    run pkill -f "$old/$exe" || true
+    run rm -rf "${old:?}"
+    info "Replaced the copy in ~/Applications with the one in Applications."
+  fi
+  ok "Installed $DESKTOP_APP_PATH: a menu-bar app that opens the dashboard in its own window, with a Full screen item"
+  if [ "$was_running" = 1 ] || [ "$had" = 0 ]; then run open "$DESKTOP_APP_PATH" || true; fi
 }
 
 step_tailscale() {

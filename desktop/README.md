@@ -11,18 +11,28 @@ What it does, the same as the Swift app:
 - **Open dashboard** shows the dashboard in a window of its own
 - **Full screen** puts the dashboard window into full screen (and **Exit full screen** takes it out), opening the window first if it is closed. The page sees the window fill the screen and turns on its full-screen layout by itself; the page cannot call the app, so nothing about full screen goes through the app's commands. The green button on the window does the same thing
 - **Restart dashboard…** (asks for your Mac password in macOS's own dialog), **Show log**, and
-  **Update PhoneBotFarm…** (runs the one-line installer in Terminal; once this app is built, that installer rebuilds it too and
-  reopens it)
+  **Update PhoneBotFarm…** (runs the one-line installer in Terminal; that installer rebuilds this app too and reopens it)
 
 The dashboard keeps running as a boot service whether or not this app is open. The app only looks at it.
 
 The window is a plain web view of `http://localhost:PORT/`. It may only show that address, and it has no access to
 the app's commands, so the dashboard's web page can't do anything to your Mac that a browser tab couldn't.
 
-## Try it on the Mac that hosts the lab
+## Install it on the Mac that hosts the lab
 
-You need Rust once (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`) and Apple's command-line tools
-(`xcode-select --install`). Then build from a copy of this repository:
+One command installs (or updates) the dashboard, the menu-bar app and this app, with no questions except your Mac password:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/migtam628/PhoneBotFarm/main/install-mac.sh | bash -s -- --yes
+```
+
+The app lands in **Applications** as `PhoneBotFarm Desktop.app` and opens when the installer finishes. It is a menu-bar app, so look for its
+phone icon in the menu bar; it has no Dock icon. If the Mac has no Rust, the installer fetches it (Rust's own installer, checked against the
+checksum Rust publishes, installed into `~/.cargo` with your shell profile left alone). It also needs Apple's command-line tools
+(`xcode-select --install`); without them the installer says so and updates everything else. The first build takes several minutes.
+`--no-desktop` skips this app. (`install.sh` is the Ubuntu installer; on a Mac use `install-mac.sh`.)
+
+To build it yourself instead, install Rust once (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`) and build from a copy of this repository:
 
 ```bash
 git clone https://github.com/migtam628/PhoneBotFarm.git && cd PhoneBotFarm     # or `git pull` in a copy you already have
@@ -30,15 +40,8 @@ desktop/build-mac.sh            # builds ~/Applications/PhoneBotFarm Desktop.app
 open "$HOME/Applications/PhoneBotFarm Desktop.app"
 ```
 
-**Updating later:** one command updates the dashboard and this app together, with no questions except your Mac password:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/migtam628/PhoneBotFarm/main/install-mac.sh | bash -s -- --yes
-```
-
-Once `PhoneBotFarm Desktop.app` is in `~/Applications`, the installer rebuilds it from the same sources as the dashboard and reopens it if it was
-running. `--no-desktop` leaves it alone; `--desktop` builds it on a Mac that doesn't have it yet. Rust must be installed (see above); without it the
-installer says so and updates everything else.
+`desktop/build-mac.sh /Applications` builds straight into Applications. If you run the one-line installer afterwards it puts its own copy in
+Applications and removes the one in `~/Applications`.
 
 If you set the Mac up with the one-line installer, it keeps its own copy at `/opt/phonebotfarm`, and
 `/opt/phonebotfarm/desktop/build-mac.sh` works too (the script builds in a copy that belongs to you, because that

@@ -292,15 +292,30 @@ jobs:
         run: |
           for f in app venv pip secrets; do echo "raise SystemExit('a stray $f.py in the starting folder ran')" > "$f.py"; done
 
-      - name: Install (first run)
-        run: ./install-mac.sh -y --no-tailscale --desktop --phones 10 --dashboard-password "$PW"
-
-      - name: The installer built PhoneBotFarm Desktop (so one command updates the dashboard and that app together)
+      - name: The installer can fetch Rust by itself (checksum-checked) into an empty home and leaves the shell profile alone
         run: |
-          app="$HOME/Applications/PhoneBotFarm Desktop.app"
+          export HOME="$RUNNER_TEMP/rusthome"; mkdir -p "$HOME"
+          unset CARGO_HOME RUSTUP_HOME
+          ARCH=$(uname -m) DRY_RUN=0 LOG="$RUNNER_TEMP/rust.log"
+          info() { echo "      $*"; }; ok() { echo "   ok  $*"; }; warn() { echo "   !  $*"; exit 1; }
+          quiet() { "$@"; }
+          eval "$(sed -n '/^install_rust() {/,/^}/p' install-mac.sh)"
+          install_rust
+          "$HOME/.cargo/bin/cargo" --version
+          "$HOME/.cargo/bin/rustc" --version
+          for f in .zshenv .zprofile .zshrc .profile .bash_profile .bashrc; do test ! -e "$HOME/$f" || { echo "Rust's installer wrote ~/$f"; exit 1; }; done
+
+      - name: Install (first run)
+        run: ./install-mac.sh -y --no-tailscale --phones 10 --dashboard-password "$PW"
+
+      - name: The installer built PhoneBotFarm Desktop into Applications (so one command updates the dashboard and that app together)
+        run: |
+          app="/Applications/PhoneBotFarm Desktop.app"
           test -x "$app/Contents/MacOS/phonebotfarm-desktop"
           codesign --verify --strict "$app"
           plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist" | grep -qx com.phonebotfarm.desktop
+          plutil -extract LSUIElement raw -o - "$app/Contents/Info.plist" | grep -qx true
+          test ! -e "$HOME/Applications/PhoneBotFarm Desktop.app"
 
       - name: The menu-bar app is installed, signed, built for macOS 12 and passes its own checks
         run: |
@@ -375,7 +390,7 @@ jobs:
       - name: Second run keeps settings and changes the password
         run: |
           ./install-mac.sh -y --no-tailscale --dashboard-password "second-$PW" | tee second.log
-          grep -q "Updated .*PhoneBotFarm Desktop.app" second.log
+          grep -q "Installed /Applications/PhoneBotFarm Desktop.app" second.log
           grep -q "Maestro 2.13.0 already installed" second.log
           grep -q "scrcpy server 5.0.1 already in place" second.log
           grep -q "Installed /Applications/PhoneBotFarm.app" second.log
