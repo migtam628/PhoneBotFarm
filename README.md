@@ -90,9 +90,10 @@ It asks for your password when it needs sudo and sets up the same lab as on Ubun
 | Power | Never sleeps (the display still turns off), and starts again after a power cut |
 | `~/pf`, commands, Maestro | The same as on Ubuntu. Maestro gets its own Java 17 (Eclipse Temurin, checksum-checked) in `/Library/Java/JavaVirtualMachines/phonebotfarm-temurin-17.jre` |
 | Dashboard | Port 8080, started at boot by a LaunchDaemon (`com.phonebotfarm.dashboard`) as your user, with nobody logged in. It also runs the 10-minute health check |
+| Menu-bar app | **PhoneBotFarm.app** in Applications, built on your Mac from the Swift files in `mac/app` (needs Apple's command-line tools: `xcode-select --install`; without them the installer says so and carries on). A small phone icon in the menu bar shows whether the dashboard is running, and its menu has **Open dashboard**, **Restart dashboard** (asks for your Mac password), **Show log**, and **Update PhoneBotFarm**, which runs this same installer in Terminal. Because it's built on the Mac it's on, macOS doesn't block it as a download. The dashboard keeps running at boot whether or not the app is open. Skip it with `--no-app` |
 | Tailscale | On Apple silicon with Homebrew in `/opt/homebrew`: the command-line version, which runs as a system service; run `sudo tailscale up` once. Otherwise it tells you to install the [Tailscale app](https://tailscale.com/download/mac) yourself and keeps going |
 
-Options: `--phones N  --alert-url URL  --hostname pf-host  --no-dashboard  --dashboard-port N  --dashboard-password PW  --no-maestro  --no-tailscale  --yes  --dry-run`. Its log is `/tmp/phonebotfarm-install.log`.
+Options: `--phones N  --alert-url URL  --hostname pf-host  --no-dashboard  --dashboard-port N  --dashboard-password PW  --no-maestro  --no-app  --no-tailscale  --yes  --dry-run`. Its log is `/tmp/phonebotfarm-install.log`.
 
 Turn on **Screen Sharing** or **Remote Login** in System Settings > General > Sharing if you want to reach the Mac without a screen attached.
 
@@ -290,6 +291,7 @@ dashboard/
   web/             React app (src/) and the built copy the host serves (dist/)
   dev/demo.py      the dashboard with a simulated 10-phone lab
 mac/pf-view.sh     view a phone from your Mac over SSH
+mac/app/          PhoneBotFarm.app, the menu-bar app install-mac.sh builds (Swift)
 windows/pf-view.ps1  the same from a Windows PC
 docs/              the three PDFs, and dashboard screenshots
 equipment/         equipment.csv
