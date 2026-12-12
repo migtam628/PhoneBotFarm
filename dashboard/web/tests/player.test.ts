@@ -87,6 +87,10 @@ test("a phone whose server will not start is given up on after a few tries, so t
   assert.equal(shouldGiveUp("start-failed", 4), true);
 });
 
+test("a phone that has already shown a picture keeps being retried, since it may just be restarting", () => {
+  assert.equal(shouldGiveUp("start-failed", 50, true), false);
+});
+
 test("only failures to start count: a dropped link, a lost phone or a full wall keep trying", () => {
   for (const reason of ["", "device-lost", "offline", "limit", "shutdown"]) assert.equal(shouldGiveUp(reason, 99), false, reason);
 });

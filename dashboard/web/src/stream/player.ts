@@ -83,8 +83,10 @@ export function shouldReconnect(code: number, reason: string): boolean {
  *  and says why (it then shows screenshots, which work on any phone). */
 export const MAX_START_FAILS = 3;
 
-export function shouldGiveUp(reason: string, startFails: number): boolean {
-  return reason === "start-failed" && startFails >= MAX_START_FAILS;
+/** Only for a phone that has never shown a picture here: one that played before may just be restarting, and the page
+ *  has no screenshot view to fall back to once video was live, so it keeps trying. */
+export function shouldGiveUp(reason: string, startFails: number, everPainted = false): boolean {
+  return !everPainted && reason === "start-failed" && startFails >= MAX_START_FAILS;
 }
 
 /** What the page says while it waits to reconnect and the server gave no reason of its own. */
@@ -231,7 +233,7 @@ export class StreamPlayer {
       this.dropDecoder();
       const reason = this.closedEvent?.reason ?? "";
       this.startFails = reason === "start-failed" && !this.gotFrame ? this.startFails + 1 : 0;
-      if (!shouldReconnect(e.code, reason) || shouldGiveUp(reason, this.startFails)) {
+      if (!shouldReconnect(e.code, reason) || shouldGiveUp(reason, this.startFails, this.everPainted)) {
         this.setState("closed", closedText(e.code, reason, this.closedEvent?.detail ?? ""));
         return;
       }
