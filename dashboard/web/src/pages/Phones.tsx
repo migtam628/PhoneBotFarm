@@ -3,6 +3,7 @@ import { api, phoneName, usePoll, type ActionResult, type MappingState, type Pho
 import { navigate } from "../App";
 import HubPlug, { HubBanner } from "../components/HubPlug";
 import StreamCanvas, { useTabVisible } from "../components/StreamCanvas";
+import { useLiveTiles, type LiveTiles } from "../components/useLiveTiles";
 import { browserEnv, streamSupport } from "../stream/player";
 import { Battery, ConfirmButton, Dot, ErrorLine, Modal, Tape, Temp, stateColor, stateText, useAction, useToast } from "../components/ui";
 
@@ -43,25 +44,33 @@ function StatusSentence({ data }: { data: PhonesData }) {
   );
 }
 
-function PhoneTile({ phone, selected, onToggle, onLabel, stamp, stream }: { phone: Phone; selected: boolean; onToggle: () => void; onLabel: () => void; stamp: number; stream: boolean }) {
+function PhoneTile({ phone, selected, onToggle, onLabel, tiles, stream }: { phone: Phone; selected: boolean; onToggle: () => void; onLabel: () => void; tiles: LiveTiles; stream: boolean }) {
+  const stamp = tiles.stampFor(phone.serial);
+  const live = tiles.live.has(phone.serial);
+  const snap = `/api/phones/${encodeURIComponent(phone.serial)}/thumb.jpg?max_age=${Math.max(5, tiles.snapshotSeconds - 5)}&t=${stamp}`;
   const ready = phone.state === "device";
   const [imgOk, setImgOk] = useState(true);
   useEffect(() => setImgOk(true), [stamp]);
   return (
     <div className="flex w-full flex-col items-center">
       <div
+        ref={tiles.tileRef(phone.serial)}
+        onPointerEnter={() => stream && tiles.pin(phone.serial, true)}
+        onPointerLeave={() => tiles.pin(phone.serial, false)}
+        onFocus={() => stream && tiles.pin(phone.serial, true)}
+        onBlur={() => tiles.pin(phone.serial, false)}
         className={`relative flex w-full max-w-[9.5rem] flex-col rounded-[1.1rem] border-[3px] bg-ink p-1.5 transition-shadow ${
           selected ? "border-cobalt shadow-[0_0_0_3px_rgb(36_83_200/0.25)]" : "border-ink"
         }`}
       >
         <div className="relative aspect-[9/19.5] overflow-hidden rounded-[0.7rem] bg-[#26354b]">
-          {ready && (stream || imgOk) ? (
+          {ready && (live || imgOk) ? (
             <button className="block size-full" onClick={() => navigate(`/screen/${encodeURIComponent(phone.serial)}`)} title={`Open ${phoneName(phone)}'s screen`}>
-              {stream ? (
+              {live ? (
                 // Live video; the still thumbnail shows until it starts, and whenever it can't (too warm, no https).
-                <StreamCanvas serial={phone.serial} profile="wall" quiet fit="cover" restartKey={phone.temp_level} poster={`/api/phones/${encodeURIComponent(phone.serial)}/thumb.jpg?max_age=25&t=${stamp}`} />
+                <StreamCanvas serial={phone.serial} profile="wall" quiet fit="cover" restartKey={phone.temp_level} poster={snap} onStats={(st) => tiles.report(phone.serial, st.fps)} />
               ) : (
-                <img src={`/api/phones/${encodeURIComponent(phone.serial)}/thumb.jpg?max_age=25&t=${stamp}`} alt="" className="size-full object-cover" onError={() => setImgOk(false)} loading="lazy" />
+                <img src={snap} alt="" className="size-full object-cover" onError={() => setImgOk(false)} loading="lazy" />
               )}
             </button>
           ) : (
@@ -94,13 +103,13 @@ function PhoneTile({ phone, selected, onToggle, onLabel, stamp, stream }: { phon
 }
 
 /** The hub strip under the rack. Port numbers are real: they match the stickers on the hub. */
-function Rack({ phones, selected, toggle, onLabel, stamp, stream }: { phones: Phone[]; selected: Set<string>; toggle: (s: string) => void; onLabel: (p: Phone) => void; stamp: number; stream: boolean }) {
+function Rack({ phones, selected, toggle, onLabel, tiles, stream }: { phones: Phone[]; selected: Set<string>; toggle: (s: string) => void; onLabel: (p: Phone) => void; tiles: LiveTiles; stream: boolean }) {
   return (
     <div className="rounded-xl border border-line bg-panel px-3 pt-6 pb-0 sm:px-5">
       <div className="grid grid-cols-2 gap-x-4 gap-y-6 pb-5 min-[520px]:grid-cols-3 sm:grid-cols-4 lg:grid-cols-5">
         {phones.map((p) => (
           <div key={p.serial} className="flex w-full flex-col items-center">
-            <PhoneTile phone={p} selected={selected.has(p.serial)} onToggle={() => toggle(p.serial)} onLabel={() => onLabel(p)} stamp={stamp} stream={stream} />
+            <PhoneTile phone={p} selected={selected.has(p.serial)} onToggle={() => toggle(p.serial)} onLabel={() => onLabel(p)} tiles={tiles} stream={stream} />
             <div className="h-3" />
             <div className="mt-auto flex h-6 w-full max-w-[9.5rem] items-center justify-center rounded-t-md bg-[#c5ced7] font-cond text-[0.85rem] font-semibold text-ink/80" title="USB hub port">
               {p.port ? `Port ${p.port}` : "No port set"}
@@ -333,7 +342,6 @@ export default function PhonesPage() {
   const [labelFor, setLabelFor] = useState<Phone | null>(null);
   const [dialog, setDialog] = useState<"" | "install" | "map">("");
   const [results, setResults] = useState<ActionResult[] | null>(null);
-  const [stamp, setStamp] = useState(() => Math.floor(Date.now() / 30000));
   const { busy, run } = useAction();
   const toast = useToast();
   const power = usePoll<PowerStatus>("/api/power", 15000);
@@ -343,13 +351,9 @@ export default function PhonesPage() {
   // Live video on the tiles; they let go of the phones while the tab is hidden or the wall is paused.
   const stream = support.ok && visible && !wallPaused;
 
-  useEffect(() => {
-    const t = window.setInterval(() => !document.hidden && setStamp(Math.floor(Date.now() / 30000)), 5000);
-    return () => window.clearInterval(t);
-  }, []);
-
   const phones = data?.phones ?? [];
   const ready = useMemo(() => phones.filter((p) => p.state === "device").map((p) => p.serial), [phones]);
+  const tiles = useLiveTiles(ready, { enabled: stream });
   const gone = phones.filter((p) => p.state === "offline" || p.state === "missing").length;
   const sel = [...selected].filter((s) => phones.some((p) => p.serial === s));
   const toggle = (s: string) =>
@@ -369,7 +373,7 @@ export default function PhonesPage() {
       setResults(r.results);
       toast(r.message, "error");
     }
-    if (key === "screenshot") setStamp(Date.now());
+    if (key === "screenshot") tiles.refreshSnapshots();
     reload();
   }
 
@@ -434,7 +438,7 @@ export default function PhonesPage() {
       )}
 
       <HubBanner offline={gone} power={power} />
-      {!support.ok && <p className="mb-4 max-w-[75ch] text-muted">The wall shows still pictures that refresh every 30 seconds. {support.message}</p>}
+      {!support.ok && <p className="mb-4 max-w-[75ch] text-muted">The wall shows still pictures that refresh every {tiles.snapshotSeconds} seconds. {support.message}</p>}
 
       {data && !phones.length ? (
         <div className="rounded-xl border border-dashed border-line bg-panel p-8 text-center">
@@ -444,7 +448,7 @@ export default function PhonesPage() {
           </p>
         </div>
       ) : (
-        <Rack phones={phones} selected={selected} toggle={toggle} onLabel={setLabelFor} stamp={stamp} stream={stream} />
+        <Rack phones={phones} selected={selected} toggle={toggle} onLabel={setLabelFor} tiles={tiles} stream={stream} />
       )}
 
       {phones.some((p) => p.hint) && (
