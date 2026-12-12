@@ -10,7 +10,8 @@ socket, then the 4-byte codec id, then packets. Control messages come back on th
 are appended, decoded, as JSON lines to $FAKE/scrcpy/SERIAL.control.jsonl.
 
 Test hooks (files under $FAKE): scrcpy/SERIAL.rotate makes the phone report 256x144 instead of 144x256;
-unplugged/SERIAL makes the server exit like a dead phone. FAKE_SCRCPY_FPS overrides the frame rate.
+unplugged/SERIAL makes the server exit like a dead phone;
+scrcpy/SERIAL.die makes it print that file's text and exit at once, like a crash at startup. FAKE_SCRCPY_FPS overrides the frame rate.
 """
 from __future__ import annotations
 
@@ -142,6 +143,12 @@ def serve(serial: str, version: str, options: dict[str, str]) -> int:
         sys.stderr.write(f"The server version ({VERSION}) does not match the client ({version})\n")
         sys.stderr.flush()
         return 1
+    die = F / "scrcpy" / f"{serial}.die"
+    if die.is_file():       # a crash at startup: the shell prints "Aborted" when the process gets SIGABRT
+        says = die.read_text().strip()
+        sys.stdout.write(says + "\n")
+        sys.stdout.flush()
+        return 134 if says == "Aborted" else 1
     try:
         port = int((F / "scrcpy" / f"{serial}.port").read_text())
     except (OSError, ValueError):

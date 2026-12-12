@@ -91,7 +91,7 @@ def lab():
     (FAKE / "devices").write_text(DEVICES)
     for f in (FAKE / "unplugged").iterdir():
         f.unlink()
-    for d in (FAKE / "scrcpy", FAKE / "pushed", FAKE / "pkgs", FAKE / "install-fail", STATE / "apps", FAKE / "rec", FAKE / "maestro-fail",
+    for d in (FAKE / "scrcpy", FAKE / "pushed", FAKE / "logcat", FAKE / "pkgs", FAKE / "install-fail", STATE / "apps", FAKE / "rec", FAKE / "maestro-fail",
               FAKE / "maestro-crash", STATE / "tests", PF_DIR / "flows", STATE / "jobs"):
         shutil.rmtree(d, ignore_errors=True)
     for f in (FAKE / "maestro-hang", FAKE / "maestro-calls.jsonl", STATE / "schedules.json"):
@@ -151,6 +151,19 @@ class Scrcpy:
 
     def unrotate(self, serial: str) -> None:
         (self.dir / f"{serial}.rotate").unlink(missing_ok=True)
+
+    def die(self, serial: str, says: str) -> None:
+        """The phone's server prints `says` and exits at once, like a crash at startup ("Aborted" exits like SIGABRT)."""
+        self.dir.mkdir(exist_ok=True)
+        (self.dir / f"{serial}.die").write_text(says)
+
+    def logcat(self, serial: str, text: str | None) -> None:
+        """What `adb logcat -d` prints for this phone; None leaves logcat unavailable (it fails)."""
+        (FAKE / "logcat").mkdir(exist_ok=True)
+        if text is None:
+            (FAKE / "logcat" / serial).unlink(missing_ok=True)
+        else:
+            (FAKE / "logcat" / serial).write_text(text)
 
     def clear(self) -> None:
         shutil.rmtree(self.dir, ignore_errors=True)

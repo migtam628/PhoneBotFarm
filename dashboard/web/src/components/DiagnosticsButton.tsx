@@ -7,7 +7,7 @@ import { useToast } from "./ui";
 
 /** "Copy diagnostics": the numbers on this page plus the versions on the computer, as plain text to paste into a chat.
  *  Where the browser will not copy (some plain-http pages), the text is shown to copy by hand. */
-export default function DiagnosticsButton({ phone, stats, fallback }: { phone: Phone; stats: StreamStats | null; fallback: string }) {
+export default function DiagnosticsButton({ phone, stats, fallback, problem = "" }: { phone: Phone; stats: StreamStats | null; fallback: string; problem?: string }) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [byHand, setByHand] = useState("");
@@ -20,6 +20,7 @@ export default function DiagnosticsButton({ phone, stats, fallback }: { phone: P
       const text = diagnosticsText({
         stats,
         fallback,
+        problem,
         browser: { userAgent: navigator.userAgent, secure: env.isSecureContext, webcodecs: env.hasVideoDecoder, mse: !!env.hasMediaSource },
         phone,
         host: host.status === "fulfilled" ? host.value : null,

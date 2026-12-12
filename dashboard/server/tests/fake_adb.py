@@ -185,6 +185,14 @@ def phone(s: str, args: list[str]) -> int:
         out("Success\n")
     elif joined == "logcat -c":
         return 0
+    elif args[0] == "logcat" and "-d" in args:
+        # $F/logcat/SERIAL is the phone's log; without it logcat fails, like a phone that won't give it up.
+        log(s, args)
+        f = F / "logcat" / s
+        if not f.is_file():
+            err("logcat: unable to open log device")
+            return 1
+        out(f.read_text().replace("\n", "\r\n"))
     elif joined == "logcat -v threadtime":
         out("12-04 10:00:00.000  1234  1234 I ActivityManager: Start proc com.mttech.tech\n")
         time.sleep(3600)

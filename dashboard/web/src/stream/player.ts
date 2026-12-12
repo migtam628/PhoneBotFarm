@@ -79,6 +79,25 @@ export function shouldReconnect(code: number, reason: string): boolean {
   return !FINAL_CODES.has(code) && !FINAL_REASONS.has(reason);
 }
 
+/** Times in a row the phone's server may fail to start, with no picture between, before the page stops retrying
+ *  and says why (it then shows screenshots, which work on any phone). */
+export const MAX_START_FAILS = 3;
+
+/** Only for a phone that has never shown a picture here: one that played before may just be restarting, and the page
+ *  has no screenshot view to fall back to once video was live, so it keeps trying. */
+export function shouldGiveUp(reason: string, startFails: number, everPainted = false): boolean {
+  return !everPainted && reason === "start-failed" && startFails >= MAX_START_FAILS;
+}
+
+/** What the page says while it waits to reconnect and the server gave no reason of its own. */
+export const RECONNECTING = "Reconnecting…";
+
+/** A reason from the server, ended with a full stop when it has none, so it reads right in a sentence. */
+export function asSentence(text: string): string {
+  const t = text.trim();
+  return t && !/[.!?…]$/.test(t) ? `${t}.` : t;
+}
+
 /** Wait before reconnect attempt number `attempt` (0 is the first retry): 0.5 s, doubling, up to 5 s. */
 export function backoffMs(attempt: number): number {
   return Math.min(5000, 500 * 2 ** Math.max(0, attempt));
@@ -128,6 +147,7 @@ export class StreamPlayer {
   private painted = 0;
   private timers: number[] = [];
   private retry = 0;
+  private startFails = 0;
   private retryTimer = 0;
   private stopped = true;
   private state: PlayerState | "" = "";
@@ -212,11 +232,12 @@ export class StreamPlayer {
       this.ws = null;
       this.dropDecoder();
       const reason = this.closedEvent?.reason ?? "";
-      if (!shouldReconnect(e.code, reason)) {
+      this.startFails = reason === "start-failed" && !this.gotFrame ? this.startFails + 1 : 0;
+      if (!shouldReconnect(e.code, reason) || shouldGiveUp(reason, this.startFails, this.everPainted)) {
         this.setState("closed", closedText(e.code, reason, this.closedEvent?.detail ?? ""));
         return;
       }
-      this.setState("waiting", this.closedEvent?.detail || "Reconnecting…");
+      this.setState("waiting", this.closedEvent?.detail || RECONNECTING);
       this.retryTimer = window.setTimeout(() => this.connect(), backoffMs(this.retry++));
     };
     ws.onerror = () => {}; // onclose follows and does the work
@@ -420,6 +441,7 @@ export class StreamPlayer {
     if (!this.gotFrame) {
       this.gotFrame = true;
       this.retry = 0; // a working stream earns a fresh backoff
+      this.startFails = 0;
       this.setState(this.serverState === "waiting" ? "waiting" : "live");
     } else if (this.state === "waiting" && this.serverState === "running") this.setState("live");
   }
