@@ -14,7 +14,7 @@ export interface PlayerOptions {
   url: string;
   canvas: HTMLCanvasElement;
   onState(s: PlayerState, detail?: string): void;
-  onStats(s: { fps: number; rttMs: number | null }): void;
+  onStats(s: StreamStats): void;
   onEvent(e: StreamEvent): void;
   /** The picture's size, first and again whenever the phone turns. */
   onSize?(width: number, height: number): void;
@@ -23,6 +23,20 @@ export interface PlayerOptions {
 /** How the browser will decode the phone's video. WebCodecs is the fast path, but only exists on https pages (and
  * localhost). Media Source Extensions work on any page, with a little more delay: the compatibility path. */
 export type Engine = "webcodecs" | "mse";
+
+/** What the player reports once a second. `bufferMs` is only known to the compatibility engine. */
+export interface StreamStats {
+  fps: number;
+  rttMs: number | null;
+  engine: Engine;
+  bufferMs: number | null;
+}
+
+/** The engine in words a person can use when they say how the picture feels. */
+export function describeVideo(engine: Engine, bufferMs: number | null): string {
+  if (engine === "webcodecs") return "fast video";
+  return bufferMs == null ? "compatibility video" : `compatibility video, ${bufferMs} ms buffered`;
+}
 
 export interface BrowserEnv {
   isSecureContext: boolean;
@@ -421,6 +435,6 @@ export class StreamPlayer {
   private report(): void {
     const fps = this.painted;
     this.painted = 0;
-    this.o.onStats({ fps, rttMs: this.rtt });
+    this.o.onStats({ fps, rttMs: this.rtt, engine: this.engine, bufferMs: this.mse?.bufferMs ?? null });
   }
 }

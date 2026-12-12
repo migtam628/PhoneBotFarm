@@ -52,6 +52,7 @@ export class MsePlayback {
   private raf = 0;
   private drawnFrames = -1;
   private drawnTime = -1;
+  private pictures = 0;
 
   constructor(opts: MseOptions, config: Uint8Array) {
     this.o = opts;
@@ -117,6 +118,13 @@ export class MsePlayback {
     this.queue.push(fragment({ sequence: ++this.sequence, baseTime: this.baseTime, duration, key, sample }));
     this.baseTime += duration;
     this.pump();
+  }
+
+  /** How far the playhead is behind the newest picture received, in milliseconds. Null before the first picture. */
+  get bufferMs(): number | null {
+    const sb = this.buffer;
+    if (!sb || this.closed || !this.pictures || !sb.buffered.length) return null;
+    return Math.max(0, Math.round((sb.buffered.end(sb.buffered.length - 1) - this.video.currentTime) * 1000));
   }
 
   close(): void {
@@ -190,6 +198,7 @@ export class MsePlayback {
     const ctx = c.getContext("2d");
     if (!ctx || !c.width || !c.height) return;
     ctx.drawImage(v, 0, 0, c.width, c.height);
+    this.pictures++;
     this.o.onPicture();
   }
 }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, phoneName, usePoll, type Phone, type PhonesData } from "../api";
 import { navigate } from "../App";
 import StreamCanvas, { useTabVisible, type StreamHandle } from "../components/StreamCanvas";
-import type { PlayerState } from "../stream/player";
+import { describeVideo, type PlayerState, type StreamStats } from "../stream/player";
 import { keyMsg, pasteMsg, syncMsg, textMsg, wakeMsg, type SkipReason, type StreamEvent } from "../stream/protocol";
 import { skipReasonText, syncSummary } from "../stream/sync";
 import {
@@ -337,7 +337,7 @@ function FocusView({ serial, phones, current }: { serial: string; phones: Phone[
   const visible = useTabVisible();
   const [fallback, setFallback] = useState("");
   const [shape, setShape] = useState<{ w: number; h: number } | null>(null);
-  const [stats, setStats] = useState<{ fps: number; rttMs: number | null } | null>(null);
+  const [stats, setStats] = useState<StreamStats | null>(null);
   const [text, setText] = useState("");
 
   // Sync control: off on every visit. The ticks outlast the visit (per tab); the switch does not.
@@ -436,6 +436,7 @@ function FocusView({ serial, phones, current }: { serial: string; phones: Phone[
           <p className="mt-2 text-center text-[0.85rem] text-muted">
             {stats.fps} frames a second
             {stats.rttMs != null && <> · link delay {stats.rttMs} ms</>}
+            {" · "}{describeVideo(stats.engine, stats.bufferMs)}
           </p>
         )}
       </div>
@@ -517,7 +518,7 @@ function FocusView({ serial, phones, current }: { serial: string; phones: Phone[
           </div>
         </div>
         <p className="max-w-[60ch] text-[0.9rem] text-muted">
-          "Link delay" is the round trip from this page to the dashboard, not the delay from phone to picture. For the lowest delay on a Mac or PC next to the farm, use{" "}
+          "Link delay" is the round trip from this page to the dashboard, not the delay from phone to picture. "Compatibility video" means the page was opened over plain http; its buffer figure is how far the picture runs behind the newest one received, and the https address gives the fast mode. For the lowest delay on a Mac or PC next to the farm, use{" "}
           <code className="rounded bg-white px-1 text-ink">pf-view</code> (guide section 8).
         </p>
       </div>
