@@ -93,7 +93,7 @@ It asks for your password when it needs sudo and sets up the same lab as on Ubun
 | Menu-bar app | **PhoneBotFarm.app** in Applications, built on your Mac from the Swift files in `mac/app` (needs Apple's command-line tools: `xcode-select --install`; without them the installer says so and carries on). A small phone icon in the menu bar shows whether the dashboard is running, and its menu has **Open dashboard**, **Restart dashboard** (asks for your Mac password), **Show log**, and **Update PhoneBotFarm**, which runs this same installer in Terminal. Because it's built on the Mac it's on, macOS doesn't block it as a download. The dashboard keeps running at boot whether or not the app is open. Skip it with `--no-app` |
 | Tailscale | On Apple silicon with Homebrew in `/opt/homebrew`: the command-line version, which runs as a system service; run `sudo tailscale up` once. Otherwise it tells you to install the [Tailscale app](https://tailscale.com/download/mac) yourself and keeps going |
 
-Options: `--phones N  --alert-url URL  --hostname pf-host  --no-dashboard  --dashboard-port N  --dashboard-password PW  --no-maestro  --no-app  --no-tailscale  --yes  --dry-run`. Its log is `/tmp/phonebotfarm-install.log`.
+Options: `--phones N  --alert-url URL  --hostname pf-host  --no-dashboard  --dashboard-port N  --dashboard-password PW  --no-maestro  --no-app  --no-tailscale  --yes  --dry-run`. Its log is `/tmp/phonebotfarm-install.log`. Running it again keeps the dashboard port it already uses unless you pass `--dashboard-port`.
 
 Turn on **Screen Sharing** or **Remote Login** in System Settings > General > Sharing if you want to reach the Mac without a screen attached.
 

@@ -317,6 +317,18 @@ jobs:
           pf-health || true
           test -f "/Library/Application Support/PhoneBotFarm/state/health.csv" || ls -la "/Library/Application Support/PhoneBotFarm/state"
 
+      - name: A re-run keeps the dashboard port (what the menu-bar app's Update relies on)
+        run: |
+          ./install-mac.sh -y --no-tailscale --no-app --dashboard-port 8090 | tee port1.log
+          grep -q "Dashboard running on port 8090" port1.log
+          for i in $(seq 30); do curl -fs localhost:8090/api/session >/dev/null && break; sleep 1; done
+          curl -fs localhost:8090/api/session >/dev/null
+          ./install-mac.sh -y --no-tailscale --no-app | tee port2.log
+          grep -q "Dashboard running on port 8090" port2.log
+          for i in $(seq 30); do curl -fs localhost:8090/api/session >/dev/null && break; sleep 1; done
+          curl -fs localhost:8090/api/session >/dev/null
+          if curl -fs -m 2 localhost:8080/api/session >/dev/null; then echo "the dashboard is still on 8080"; exit 1; fi
+
       - name: Logs if something failed
         if: failure()
         run: |
