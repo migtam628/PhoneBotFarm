@@ -4,6 +4,8 @@ import { ToastHost } from "./components/ui";
 import Login from "./pages/Login";
 import PhonesPage from "./pages/Phones";
 import ScreenPage from "./pages/Screen";
+import WallView from "./pages/Wall";
+import { readLast, readView, screenTarget } from "./screenView";
 import JobsPage from "./pages/Jobs";
 import HealthPage from "./pages/Health";
 import AppsPage from "./pages/Apps";
@@ -42,14 +44,15 @@ const NAV: { to: string; label: string; icon: ReactNode; desktopOnly?: boolean }
   { to: "/settings", label: "Settings", icon: <path d="M4 5.5h12M4 10h12M4 14.5h12M7 4v3M13 8.5v3M9 13v3" /> },
 ];
 
-function NavLink({ to, label, icon, active, compact }: { to: string; label: string; icon: ReactNode; active: boolean; compact?: boolean }) {
+function NavLink({ to, href, label, icon, active, compact }: { to: string; href?: string; label: string; icon: ReactNode; active: boolean; compact?: boolean }) {
+  const dest = href ?? to;
   return (
     <a
-      href={to}
+      href={dest}
       onClick={(e) => {
         if (e.metaKey || e.ctrlKey) return;
         e.preventDefault();
-        navigate(to);
+        navigate(dest);
       }}
       aria-current={active ? "page" : undefined}
       className={
@@ -70,7 +73,9 @@ function Shell({ session, onSignOut }: { session: Session; onSignOut: () => void
   const path = usePath();
   const section = "/" + (path.split("/")[1] ?? "");
   let page: ReactNode;
-  if (section === "/screen") page = <ScreenPage serial={decodeURIComponent(path.split("/")[2] ?? "")} />;
+  const screenSerial = section === "/screen" ? decodeURIComponent(path.split("/")[2] ?? "") : "";
+  const wall = section === "/screen" && !screenSerial;
+  if (section === "/screen") page = screenSerial ? <ScreenPage serial={screenSerial} /> : <WallView />;
   else if (section === "/apps") page = <AppsPage />;
   else if (section === "/tests") page = <TestsPage runId={decodeURIComponent(path.split("/")[2] ?? "")} />;
   else if (section === "/jobs") page = <JobsPage />;
@@ -88,7 +93,7 @@ function Shell({ session, onSignOut }: { session: Session; onSignOut: () => void
         </div>
         <nav className="flex flex-col gap-1" aria-label="Main">
           {NAV.map((n) => (
-            <NavLink key={n.to} {...n} active={n.to === section} />
+            <NavLink key={n.to} {...n} href={n.to === "/screen" ? screenTarget(readView(), readLast()) : n.to} active={n.to === section} />
           ))}
         </nav>
         <div className="mt-auto px-1 text-[0.85rem] text-muted">
@@ -98,7 +103,7 @@ function Shell({ session, onSignOut }: { session: Session; onSignOut: () => void
           <p className="mt-1">Dashboard {session.version}</p>
         </div>
       </aside>
-      <main className="mx-auto w-full max-w-[1180px] px-4 pt-5 pb-28 sm:px-6 md:py-8">{page}</main>
+      <main className={`mx-auto w-full px-4 pt-5 pb-28 sm:px-6 md:py-8 ${wall ? "" : "max-w-[1180px]"}`}>{page}</main>
       <nav className="fixed inset-x-0 bottom-0 z-30 flex border-t border-line bg-panel/95 backdrop-blur md:hidden" aria-label="Main">
         {NAV.filter((n) => !n.desktopOnly).map((n) => (
           <NavLink key={n.to} {...n} active={n.to === section} compact />

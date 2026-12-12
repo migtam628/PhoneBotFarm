@@ -7,6 +7,9 @@ import StreamCanvas, { useTabVisible, type StreamHandle } from "../components/St
 import { asSentence, describeVideo, RECONNECTING, type PlayerState, type StreamStats } from "../stream/player";
 import { keyMsg, pasteMsg, syncMsg, textMsg, wakeMsg, type SkipReason, type StreamEvent } from "../stream/protocol";
 import { skipReasonText, syncSummary } from "../stream/sync";
+import { readUnticked, saveUnticked } from "../syncTicks";
+import ViewSwitch from "../components/ViewSwitch";
+import { writeLast, writeView } from "../screenView";
 import {
   Battery,
   Dot,
@@ -291,25 +294,6 @@ function ShotScreen({ serial }: { serial: string }) {
 
 // Android key codes for the buttons beside the screen.
 const KEYCODE: Record<string, number> = { back: 4, home: 3, recents: 187, power: 26, volume_up: 24, volume_down: 25 };
-const TICKS_KEY = "pf-sync-unticked";
-
-/** Phones the person has unticked, kept for this browser tab. New phones start ticked. */
-function readUnticked(): Set<string> {
-  try {
-    const raw = JSON.parse(sessionStorage.getItem(TICKS_KEY) ?? "[]");
-    return new Set(Array.isArray(raw) ? raw.filter((x) => typeof x === "string") : []);
-  } catch {
-    return new Set();
-  }
-}
-function saveUnticked(s: Set<string>) {
-  try {
-    sessionStorage.setItem(TICKS_KEY, JSON.stringify([...s]));
-  } catch {
-    /* storage can be unavailable; the ticks then last until the page closes */
-  }
-}
-
 function StripTile({ phone, ticked, onTick, skip, tiles, enabled }: { phone: Phone; ticked: boolean; onTick: (v: boolean) => void; skip?: string; tiles: LiveTiles; enabled: boolean }) {
   const live = tiles.live.has(phone.serial);
   const thumb = `/api/phones/${encodeURIComponent(phone.serial)}/thumb.jpg?max_age=${Math.max(5, tiles.snapshotSeconds - 5)}&t=${tiles.stampFor(phone.serial)}`;
@@ -552,14 +536,23 @@ export default function ScreenPage({ serial }: { serial: string }) {
   const current = phones.find((p) => p.serial === serial);
   const ready = phones.filter((p) => p.state === "device");
 
+  // Remember that focus was the last view, and on which phone, so the Screen link comes back to it.
   useEffect(() => {
-    if (!serial && ready.length)
-      navigate(`/screen/${encodeURIComponent(ready[0].serial)}`);
-  }, [serial, ready]);
+    writeView("focus");
+    if (serial) writeLast(serial);
+  }, [serial]);
 
   return (
     <div>
       <PageHead title={current ? `${phoneName(current)} screen` : "Screen"}>
+        <ViewSwitch
+          view="focus"
+          focusDisabled={false}
+          onChange={() => {
+            writeView("wall");
+            navigate("/screen");
+          }}
+        />
         {current && (
           <span className="flex items-center gap-3 text-[0.95rem]">
             <Battery level={current.battery} />

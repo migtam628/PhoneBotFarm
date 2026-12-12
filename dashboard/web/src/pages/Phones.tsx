@@ -4,6 +4,7 @@ import { navigate } from "../App";
 import HubPlug, { HubBanner } from "../components/HubPlug";
 import StreamCanvas, { useTabVisible } from "../components/StreamCanvas";
 import { useLiveTiles, type LiveTiles } from "../components/useLiveTiles";
+import { canStream } from "../streamable";
 import { browserEnv, streamSupport } from "../stream/player";
 import { Battery, ConfirmButton, Dot, ErrorLine, Modal, Tape, Temp, stateColor, stateText, useAction, useToast } from "../components/ui";
 
@@ -353,7 +354,7 @@ export default function PhonesPage() {
 
   const phones = data?.phones ?? [];
   const ready = useMemo(() => phones.filter((p) => p.state === "device").map((p) => p.serial), [phones]);
-  const tiles = useLiveTiles(ready, { enabled: stream });
+  const tiles = useLiveTiles(useMemo(() => phones.filter(canStream).map((p) => p.serial), [phones]), { enabled: stream });
   const gone = phones.filter((p) => p.state === "offline" || p.state === "missing").length;
   const sel = [...selected].filter((s) => phones.some((p) => p.serial === s));
   const toggle = (s: string) =>
