@@ -399,8 +399,13 @@ EOF
 # Run the dashboard's password tool as the lab user (it owns the password file).
 dash_auth() {
   local py="$INSTALL_DIR/dashboard/venv/bin/python"
-  if [ "$(id -un)" = "$PF_USER" ]; then env PF_STATE_DIR="$STATE_DIR" PYTHONPATH="$INSTALL_DIR/dashboard/server" "$py" -m app.auth "$@"
-  else sudo -u "$PF_USER" -H env PF_STATE_DIR="$STATE_DIR" PYTHONPATH="$INSTALL_DIR/dashboard/server" "$py" -m app.auth "$@"; fi
+  # From the dashboard's own folder: python -m looks in the current folder before PYTHONPATH, and the
+  # installer may be started from a folder that has an app.py of its own.
+  (
+    cd "$INSTALL_DIR/dashboard/server" || exit 1
+    if [ "$(id -un)" = "$PF_USER" ]; then env PF_STATE_DIR="$STATE_DIR" PYTHONPATH="$INSTALL_DIR/dashboard/server" "$py" -m app.auth "$@"
+    else sudo -u "$PF_USER" -H env PF_STATE_DIR="$STATE_DIR" PYTHONPATH="$INSTALL_DIR/dashboard/server" "$py" -m app.auth "$@"; fi
+  )
 }
 
 step_dashboard() {

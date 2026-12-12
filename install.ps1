@@ -486,10 +486,16 @@ function Invoke-DashAuth([string[]]$Arguments, $Password = $null) {
     $old = $env:PYTHONPATH
     $env:PYTHONPATH = Join-Path $AppDir "dashboard\server"
     if ($null -ne $Password) { $env:PF_NEW_DASHBOARD_PASSWORD = $Password }
+    # Start in the dashboard's own folder: python -m looks in the current folder before PYTHONPATH, and the
+    # installer may be started from a folder that has an app.py of its own.
+    $pushed = $false
     try {
+        Push-Location $env:PYTHONPATH
+        $pushed = $true
         & $py -m app.auth @Arguments | Out-Null
         return $LASTEXITCODE
     } finally {
+        if ($pushed) { Pop-Location }
         $env:PYTHONPATH = $old
         Remove-Item Env:\PF_NEW_DASHBOARD_PASSWORD -ErrorAction SilentlyContinue
     }
