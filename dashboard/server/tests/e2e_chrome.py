@@ -16,6 +16,7 @@ PF_CHROME=/path/to/chrome overrides the browser (default: Playwright's "chrome" 
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -36,6 +37,7 @@ PHONES = {"PF-01": "R58X0101AAA", "PF-02": "R58X0102BBB", "PF-03": "R58X0103CCC"
 P1, P2, P3, P4 = PHONES.values()
 LABEL = {serial: label for label, serial in PHONES.items()}
 JAR_STAND_IN = b"stand-in for the real scrcpy server jar"
+JAR_STAND_IN_SHA256 = hashlib.sha256(JAR_STAND_IN).hexdigest()  # plays the pinned jar for the dashboard and the fake phones
 
 
 # ---------- the lab: the same pieces conftest.py builds ----------
@@ -62,7 +64,7 @@ def build_lab(root: Path) -> dict[str, str]:
     state.mkdir()
     (state / "scrcpy-server-5.0.1.jar").write_bytes(JAR_STAND_IN)
     env = dict(os.environ)
-    env.update(FAKE=str(fake), ADB=str(fake / "adb.py"), PF_CONF=str(conf), PF_STATE_DIR=str(state),
+    env.update(FAKE=str(fake), FAKE_JAR_SHA256=JAR_STAND_IN_SHA256, ADB=str(fake / "adb.py"), PF_CONF=str(conf), PF_STATE_DIR=str(state),
                PF_WEB_DIST=str(WEB_DIST), PF_APPS_TICK="0", PF_SCHEDULE_TICK="0", PF_HEALTH_TICK="0",
                PF_MAESTRO=str(fake / "maestro.py"), NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost")
     r = subprocess.run([sys.executable, "-m", "app.auth", "set-password"], input=PASSWORD.encode(), cwd=SERVER,
@@ -459,8 +461,11 @@ def main(argv: list[str]) -> int:
         lab = build_lab(root)
         port = free_port()
         with open(log, "wb") as out:
-            proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port),
-                                     "--log-level", "warning"], cwd=SERVER, env=lab, stdout=out, stderr=subprocess.STDOUT,
+            # uvicorn in-process, after telling the dashboard that the stand-in jar is the pinned one
+            boot = ("from app.services import scrcpy_proto as p; import uvicorn; "
+                    f"p.JAR_SHA256 = {JAR_STAND_IN_SHA256!r}; "
+                    f"uvicorn.run('app.main:app', host='127.0.0.1', port={port}, log_level='warning')")
+            proc = subprocess.Popen([sys.executable, "-c", boot], cwd=SERVER, env=lab, stdout=out, stderr=subprocess.STDOUT,
                                     start_new_session=True)
         base = f"http://127.0.0.1:{port}"
 

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import hashlib
 import itertools
 import logging
 import math
@@ -25,6 +26,7 @@ import signal
 import struct
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
 
 from ..config import program, settings
@@ -134,6 +136,21 @@ def _frac(v) -> float:
 
 def _label(p: dict | None, serial: str) -> str:
     return (p and p.get("label")) or serial
+
+
+async def _require_pinned_jar(path: Path) -> None:
+    """The phone runs whatever file is pushed to it, so push only the file this dashboard is pinned to. The
+    installer checked it when it saved it; this checks it again at the moment it is about to be used. (It is
+    a check on the file as it is now, not a lock: someone who can write to the state folder is already
+    inside the dashboard's own trust boundary.)"""
+    try:
+        digest = await asyncio.to_thread(lambda: hashlib.sha256(path.read_bytes()).hexdigest())
+    except OSError:
+        raise StreamError("jar-missing", "The scrcpy server file isn't installed on this computer. "
+                                         "Run the PhoneBotFarm installer again.") from None
+    if digest != proto.JAR_SHA256:
+        raise StreamError("version", f"The scrcpy server file on this computer isn't the one this dashboard "
+                                     f"needs (version {proto.VERSION}). Run the PhoneBotFarm installer again.")
 
 
 def _as_stream_error(e: Exception) -> StreamError:
@@ -525,6 +542,7 @@ class Session:
         serial, prof = self.serial, self.prof
         have = await adb.run("shell", "sha256sum", REMOTE_JAR, serial=serial, timeout=10)
         if have.code != 0 or have.text.split()[:1] != [proto.JAR_SHA256]:
+            await _require_pinned_jar(s.scrcpy_jar)
             pushed = await adb.run("push", str(s.scrcpy_jar), REMOTE_JAR, serial=serial, timeout=60)
             if pushed.code != 0:
                 raise StreamError("start-failed", "Couldn't copy the scrcpy server to the phone: "

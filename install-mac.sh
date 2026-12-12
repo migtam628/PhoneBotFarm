@@ -178,8 +178,8 @@ venv_ok() { [ -x "$1/bin/python" ] && grep -qx "home = $(dirname "$PY")" "$1/pyv
 step_python() {
   step "Python $PY_VERSION from python.org"
   # Homebrew isn't used: on many Macs it has no ready-made packages and tries to compile.
-  if [ -x "$PY" ] && "$PY" -c 'import sys, ssl, venv; assert sys.version_info[:2] == (3, 12)' >/dev/null 2>&1; then
-    ok "Python $("$PY" -c 'import platform; print(platform.python_version())') already installed"
+  if [ -x "$PY" ] && "$PY" -I -c 'import sys, ssl, venv; assert sys.version_info[:2] == (3, 12)' >/dev/null 2>&1; then
+    ok "Python $("$PY" -I -c 'import platform; print(platform.python_version())') already installed"
   else
     local tmp; tmp=$(mktemp -d)
     run curl -fsSL -o "$tmp/python.pkg" "$PY_PKG_URL"
@@ -207,8 +207,8 @@ EOF
   fi
   # python.org's Python doesn't read the macOS keychain. Give it Mozilla's certificate list,
   # as its own "Install Certificates" command does, so HTTPS alerts and app downloads work.
-  quiet sudo -H "$PY" -m pip install -q --disable-pip-version-check --root-user-action=ignore --upgrade certifi
-  root "$PY" -c 'import os, ssl, certifi
+  quiet sudo -H "$PY" -I -m pip install -q --disable-pip-version-check --root-user-action=ignore --upgrade certifi
+  root "$PY" -I -c 'import os, ssl, certifi
 f = ssl.get_default_verify_paths().openssl_cafile
 os.makedirs(os.path.dirname(f), exist_ok=True)
 if os.path.lexists(f): os.remove(f)
@@ -308,7 +308,7 @@ step_pf_dir() {
     run cp "$(src host/pf/flows/example_settings.yaml)" "$PF_DIR/flows/example_settings.yaml"
     ok "Added an example UI test: $PF_DIR/flows/example_settings.yaml"
   fi
-  if ! venv_ok "$PF_DIR/venv"; then run rm -rf "${PF_DIR:?}/venv"; run "$PY" -m venv "$PF_DIR/venv"; fi
+  if ! venv_ok "$PF_DIR/venv"; then run rm -rf "${PF_DIR:?}/venv"; run "$PY" -I -m venv "$PF_DIR/venv"; fi
   quiet "$PF_DIR/venv/bin/pip" install -U pip uiautomator2 adbutils
   ok "Python env $PF_DIR/venv with uiautomator2 and adbutils"
 }
@@ -359,7 +359,7 @@ install_java() {
   [ "$ARCH" = arm64 ] || arch=x64
   if [ "$DRY_RUN" = 1 ]; then run download the latest Eclipse Temurin 17 runtime for "$arch" to "$JAVA_DIR"; return 0; fi
   tmp=$(mktemp -d)
-  if ! meta=$(curl -fsSL "$JAVA_API$arch" | "$PY" -c 'import json, sys
+  if ! meta=$(curl -fsSL "$JAVA_API$arch" | "$PY" -I -c 'import json, sys
 p = json.load(sys.stdin)[0]["binary"]["package"]
 print(p["link"], p["checksum"])'); then
     rm -rf "$tmp"; warn "Couldn't reach Adoptium for Java 17, so Maestro won't run yet. Run the installer again later."; return 1
@@ -429,7 +429,7 @@ step_dashboard() {
   fi
   local app="$INSTALL_DIR/dashboard" venv="$INSTALL_DIR/dashboard/venv" pw="" pw2="" real
   [ -f "$app/server/requirements.txt" ] || [ "$DRY_RUN" = 1 ] || die "The dashboard files are missing from $app."
-  if ! venv_ok "$venv"; then root rm -rf "${venv:?}"; root "$PY" -m venv "$venv"; fi
+  if ! venv_ok "$venv"; then root rm -rf "${venv:?}"; root "$PY" -I -m venv "$venv"; fi
   quiet sudo "$venv/bin/pip" install -q -U pip
   quiet sudo "$venv/bin/pip" install -q -r "$app/server/requirements.txt"
   ok "Python packages for the dashboard in $venv"
@@ -468,7 +468,7 @@ step_dashboard() {
         else break; fi
       done
     else
-      pw=$("$PY" -c 'import secrets; print(secrets.token_urlsafe(12))')
+      pw=$("$PY" -I -c 'import secrets; print(secrets.token_urlsafe(12))')
       DASH_GENERATED=$pw
     fi
     printf '%s\n' "$pw" | dash_auth set-password >/dev/null
@@ -517,7 +517,7 @@ PLIST
   # If the macOS firewall is on, let the dashboard's Python accept connections.
   local fw=/usr/libexec/ApplicationFirewall/socketfilterfw
   if [ "$DRY_RUN" != 1 ] && [ -x "$fw" ] && "$fw" --getglobalstate 2>/dev/null | grep -qi enabled; then
-    real=$("$venv/bin/python" -c 'import os, sys; print(os.path.realpath(sys.executable))')
+    real=$("$venv/bin/python" -I -c 'import os, sys; print(os.path.realpath(sys.executable))')
     quiet sudo "$fw" --add "$real" && quiet sudo "$fw" --unblockapp "$real" && ok "Allowed through the macOS firewall"
   fi
   DASH_URL="http://$(lan_ip):$DASH_PORT"
@@ -617,7 +617,7 @@ step_check() {
   [ -n "$adbv" ] && ok "adb $adbv" || warn "adb doesn't run"
   /usr/local/bin/pf-status >/dev/null 2>&1 || true
   /usr/local/bin/pf-status --help >/dev/null 2>&1 && ok "pf-* commands run" || warn "pf-status doesn't run: $PY"
-  "$PF_DIR/venv/bin/python" -c 'import uiautomator2' 2>/dev/null && ok "Python automation env works" || warn "Python env problem: $PF_DIR/venv"
+  "$PF_DIR/venv/bin/python" -I -c 'import uiautomator2' 2>/dev/null && ok "Python automation env works" || warn "Python env problem: $PF_DIR/venv"
   if [ "$DO_DASHBOARD" = 1 ]; then
     for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do curl -fsS -m 2 "http://127.0.0.1:$DASH_PORT/api/session" >/dev/null 2>&1 && break; sleep 1; done
     if curl -fsS -m 2 "http://127.0.0.1:$DASH_PORT/api/session" >/dev/null 2>&1; then ok "Dashboard answers on port $DASH_PORT"

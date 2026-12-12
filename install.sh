@@ -318,7 +318,7 @@ step_pf_dir() {
     root chown "$PF_USER:" "$PF_DIR/flows"
     ok "Added an example UI test: $PF_DIR/flows/example_settings.yaml"
   fi
-  if [ ! -x "$PF_DIR/venv/bin/python" ]; then as_user python3 -m venv "$PF_DIR/venv"; fi
+  if [ ! -x "$PF_DIR/venv/bin/python" ]; then as_user python3 -I -m venv "$PF_DIR/venv"; fi
   if [ "$(id -un)" = "$PF_USER" ]; then quiet "$PF_DIR/venv/bin/pip" install -U pip uiautomator2 adbutils
   else quiet sudo -u "$PF_USER" -H "$PF_DIR/venv/bin/pip" install -U pip uiautomator2 adbutils; fi
   ok "Python env $PF_DIR/venv with uiautomator2 and adbutils"
@@ -413,7 +413,7 @@ step_dashboard() {
   if [ "$DO_DASHBOARD" != 1 ]; then info "Skipped (--no-dashboard)"; return; fi
   local app="$INSTALL_DIR/dashboard" venv="$INSTALL_DIR/dashboard/venv" pw="" pw2="" sc
   [ -f "$app/server/requirements.txt" ] || [ "$DRY_RUN" = 1 ] || die "The dashboard files are missing from $app."
-  [ -x "$venv/bin/python" ] || root python3 -m venv "$venv"
+  [ -x "$venv/bin/python" ] || root python3 -I -m venv "$venv"
   quiet "${SUDO[@]}" "$venv/bin/pip" install -q -U pip
   quiet "${SUDO[@]}" "$venv/bin/pip" install -q -r "$app/server/requirements.txt"
   ok "Python packages for the dashboard in $venv"
@@ -457,7 +457,7 @@ step_dashboard() {
         else break; fi
       done
     else
-      pw=$(python3 -c 'import secrets; print(secrets.token_urlsafe(12))')
+      pw=$(python3 -I -c 'import secrets; print(secrets.token_urlsafe(12))')
       DASH_GENERATED=$pw
     fi
     printf '%s\n' "$pw" | dash_auth set-password >/dev/null
@@ -639,7 +639,7 @@ step_check() {
     systemctl is-active -q adb && ok "adb service running" || warn "adb service isn't running: sudo systemctl status adb"
     systemctl is-active -q pf-health.timer && ok "Health check timer on" || warn "Health check timer is off"
   fi
-  "$PF_DIR/venv/bin/python" -c 'import uiautomator2' 2>/dev/null && ok "Python automation env works" || warn "Python env problem: $PF_DIR/venv"
+  "$PF_DIR/venv/bin/python" -I -c 'import uiautomator2' 2>/dev/null && ok "Python automation env works" || warn "Python env problem: $PF_DIR/venv"
   if [ "$DO_DASHBOARD" = 1 ] && [ "$HAS_SYSTEMD" = 1 ]; then
     for _ in 1 2 3 4 5 6 7 8 9 10; do curl -fsS -m 2 "http://127.0.0.1:$DASH_PORT/api/session" >/dev/null 2>&1 && break; sleep 1; done
     if curl -fsS -m 2 "http://127.0.0.1:$DASH_PORT/api/session" >/dev/null 2>&1; then ok "Dashboard answers on port $DASH_PORT"

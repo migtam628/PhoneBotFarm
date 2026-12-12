@@ -15,7 +15,9 @@ import zipfile
 from pathlib import Path
 
 F = Path(os.environ["FAKE"])
-SCRCPY_JAR_SHA256 = "764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536"  # pinned scrcpy v5.0.1 jar
+# The pinned scrcpy v5.0.1 jar. Tests that use a stand-in jar set FAKE_JAR_SHA256 to the stand-in's hash, the same value
+# they give the dashboard as its pinned hash, so "the phone already has the right jar" still means something.
+SCRCPY_JAR_SHA256 = os.environ.get("FAKE_JAR_SHA256") or "764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536"
 
 
 def append(path: Path, line: str) -> None:

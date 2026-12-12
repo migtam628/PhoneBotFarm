@@ -172,6 +172,33 @@ def test_second_session_does_not_repush_jar(stream_lab, lab):
     run(body)
 
 
+def test_a_changed_jar_on_the_host_is_never_pushed_or_run(stream_lab, lab):
+    """The phone runs whatever file is pushed to it, so the host's copy must be the pinned one at that moment."""
+    P1 = stream_lab[0]
+    settings().scrcpy_jar.write_bytes(b"not the file this dashboard was built for")
+
+    async def body():
+        with pytest.raises(stream.StreamError) as e:
+            await stream.attach(P1, "wall")
+        assert e.value.reason == "version" and "installer" in e.value.detail
+        assert log_lines(lab, " push ") == [] and log_lines(lab, "app_process") == []
+        assert stream.sessions() == []
+    run(body)
+
+
+def test_a_changed_host_jar_does_not_matter_while_the_phone_has_the_right_one(stream_lab, lab):
+    """Nothing is pushed then, so there is nothing to protect: the phone's own copy is what runs."""
+    P1 = stream_lab[0]
+
+    async def body():
+        await stream.attach(P1, "wall")                            # first start pushes the right jar
+        settings().scrcpy_jar.write_bytes(b"changed afterwards")
+        await stream.attach(P1, "focus")
+        assert len(log_lines(lab, " push ")) == 1
+        assert len(log_lines(lab, "app_process")) == 2
+    run(body)
+
+
 def test_warm_phone_refuses_wall_but_not_focus(stream_lab, lab):
     P1, P2 = stream_lab[:2]
     devices_file(lab, [(P1, "device", 415), (P2, "device", 310)])

@@ -401,8 +401,8 @@ function Install-LabStep {
         Write-Ok "Added an example UI test: $flows\example_settings.yaml"
     }
     $venvPy = Join-Path $d "venv\Scripts\python.exe"
-    if (-not (Test-Path $venvPy)) { Invoke-Quiet $script:Py @("-m", "venv", (Join-Path $d "venv")) | Out-Null }
-    Invoke-Quiet $venvPy @("-m", "pip", "install", "-q", "-U", "pip", "uiautomator2", "adbutils") | Out-Null
+    if (-not (Test-Path $venvPy)) { Invoke-Quiet $script:Py @("-I", "-m", "venv", (Join-Path $d "venv")) | Out-Null }
+    Invoke-Quiet $venvPy @("-I", "-m", "pip", "install", "-q", "-U", "pip", "uiautomator2", "adbutils") | Out-Null
     Write-Ok "Python env $d\venv with uiautomator2 and adbutils"
 }
 
@@ -511,9 +511,9 @@ function Install-DashboardStep {
     $dash = Join-Path $AppDir "dashboard"
     $venv = Join-Path $dash "venv"
     $py = Join-Path $venv "Scripts\python.exe"
-    if (-not (Test-Path $py)) { Invoke-Quiet $script:Py @("-m", "venv", $venv) | Out-Null }
-    Invoke-Quiet $py @("-m", "pip", "install", "-q", "-U", "pip") | Out-Null
-    Invoke-Quiet $py @("-m", "pip", "install", "-q", "-r", (Join-Path $dash "server\requirements.txt")) | Out-Null
+    if (-not (Test-Path $py)) { Invoke-Quiet $script:Py @("-I", "-m", "venv", $venv) | Out-Null }
+    Invoke-Quiet $py @("-I", "-m", "pip", "install", "-q", "-U", "pip") | Out-Null
+    Invoke-Quiet $py @("-I", "-m", "pip", "install", "-q", "-r", (Join-Path $dash "server\requirements.txt")) | Out-Null
     Write-Ok "Python packages for the dashboard in $venv"
 
     # Private state (password hash, sessions, job logs) belongs to the lab user only.
@@ -540,7 +540,7 @@ function Install-DashboardStep {
             }
         }
         if (-not $pw) {
-            $pw = Get-Output $script:Py @("-c", "import secrets; print(secrets.token_urlsafe(12))")
+            $pw = Get-Output $script:Py @("-I", "-c", "import secrets; print(secrets.token_urlsafe(12))")
             $script:DashGenerated = $pw
         }
         if ((Invoke-DashAuth @("set-password") $pw) -ne 0) { Stop-Install "Couldn't set the dashboard password." }
@@ -686,7 +686,7 @@ function Test-InstallStep {
     $ErrorActionPreference = $old
     if ($code -eq 0) { Write-Ok "pf-* commands run" } else { Write-Warn "pf-status doesn't run: $script:Py" }
     $labPy = Join-Path $script:PfDir "venv\Scripts\python.exe"
-    if ((Get-Output $labPy @("-c", "import uiautomator2; print('ok')")) -eq "ok") { Write-Ok "Python automation env works" }
+    if ((Get-Output $labPy @("-I", "-c", "import uiautomator2; print('ok')")) -eq "ok") { Write-Ok "Python automation env works" }
     else { Write-Warn "Python env problem: $script:PfDir\venv" }
     if (-not $NoDashboard) {
         $up = $false

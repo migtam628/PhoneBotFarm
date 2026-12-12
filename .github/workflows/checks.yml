@@ -108,8 +108,9 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: A stray app.py in the folder the installer starts from must not matter
-        run: echo 'raise SystemExit("a stray app.py in the starting folder ran")' > app.py
+      - name: Stray app.py, venv.py, pip.py and secrets.py in the folder the installer starts from must not matter
+        run: |
+          for f in app venv pip secrets; do echo "raise SystemExit('a stray $f.py in the starting folder ran')" > "$f.py"; done
 
       - name: Install (first run)
         run: ./install.sh -y --no-upgrade --no-tailscale --no-stf --no-reboot --phones 10 --dashboard-password "$PW"
@@ -207,8 +208,9 @@ jobs:
           for p in $(pkgutil --pkgs | grep '^org\.python\.Python\..*3\.12$' || true); do sudo pkgutil --forget "$p" >/dev/null; done
           test ! -e /Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12
 
-      - name: A stray app.py in the folder the installer starts from must not matter
-        run: echo 'raise SystemExit("a stray app.py in the starting folder ran")' > app.py
+      - name: Stray app.py, venv.py, pip.py and secrets.py in the folder the installer starts from must not matter
+        run: |
+          for f in app venv pip secrets; do echo "raise SystemExit('a stray $f.py in the starting folder ran')" > "$f.py"; done
 
       - name: Install (first run)
         run: ./install-mac.sh -y --no-tailscale --phones 10 --dashboard-password "$PW"
@@ -302,9 +304,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: A stray app.py in the folder the installer starts from must not matter
+      - name: Stray app.py, venv.py, pip.py and secrets.py in the folder the installer starts from must not matter
         shell: powershell
-        run: Set-Content -Path app.py -Value 'raise SystemExit("a stray app.py in the starting folder ran")'
+        run: |
+          foreach ($f in 'app', 'venv', 'pip', 'secrets') { Set-Content -Path "$f.py" -Value "raise SystemExit('a stray $f.py in the starting folder ran')" }
 
       # Windows PowerShell 5.1, the one every Windows 10 and 11 PC has.
       - name: Install (first run)
