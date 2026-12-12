@@ -343,31 +343,77 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
             check("leaving the screen and pausing the wall empties the sessions within 8 s", pause_wall)
 
             # ---- plain http: the experience of opening the dashboard by its LAN address ----
-            def plain_http_falls_back():
+            def plain_http_plays_live():
                 lan = base.replace("127.0.0.1", "pf-lab.test")
                 p2 = ctx2 = None
+                errors: list[str] = []
                 try:
                     ctx2 = browser.new_context(viewport={"width": 1400, "height": 1100})
                     p2 = ctx2.new_page()
+                    p2.on("console", lambda m: errors.append(f"{m.type}: {m.text}") if m.type == "error" else None)
+                    p2.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
                     p2.goto(lan + "/")
                     assert p2.evaluate("window.isSecureContext") is False, "the plain-http page counts as a secure context"
                     p2.locator('input[type="password"]').fill(PASSWORD)
                     p2.get_by_role("button", name="Sign in").click()
-                    p2.get_by_text("still pictures that refresh every 30 seconds").wait_for(timeout=15000)
-                    p2.get_by_text("secure page (https)").first.wait_for(timeout=5000)
-                    assert p2.get_by_role("button", name="Pause live wall").is_disabled(), "Pause live wall should be off"
-                    until(lambda: p2.locator("img[src*='thumb.jpg']").count() >= 4, "still pictures on the wall", 15)
-                    assert p2.locator("canvas").count() == 0, "a canvas was drawn without live video"
+                    pause = p2.get_by_role("button", name="Pause live wall")
+                    pause.wait_for(timeout=15000)
+                    assert pause.is_enabled(), "Pause live wall is off: plain http should have live video too"
+                    assert p2.get_by_text("still pictures that refresh every 30 seconds").count() == 0, "the wall fell back to stills"
+                    try:
+                        until(lambda: sum(1 for n in painted(p2) if n >= 8) >= 3, "three wall tiles painted over plain http", 25)
+                    except AssertionError as e:
+                        seen = p2.evaluate(
+                            "[...document.querySelectorAll('video')].map(v => ({rs: v.readyState, err: v.error && v.error.message, "
+                            "w: v.videoWidth, t: v.currentTime, paused: v.paused, "
+                            "buf: [...Array(v.buffered.length).keys()].map(i => [v.buffered.start(i), v.buffered.end(i)])}))")
+                        raise AssertionError(f"{e}; videos={seen}; console={errors[:4]}") from None
+                    assert len(status()["sessions"]) >= 4, "the wall did not start a session per phone"
                     p2.get_by_title("Open PF-01's screen").click()
                     p2.wait_for_url(f"**/screen/{P1}", timeout=10000)
-                    p2.get_by_text("pf-view").first.wait_for(timeout=10000)
-                    assert p2.locator("canvas").count() == 0, "the Screen page drew a live canvas on plain http"
-                    time.sleep(1.0)
-                    assert not status()["sessions"], "a stream started on plain http"
+                    until(lambda: (painted(p2, FOCUS) or [0])[0] >= 8, "the focus canvas painted over plain http", 25)
+                    # Keeps moving, and stays near the newest picture instead of drifting behind it.
+                    sample = """() => {
+                        const c = document.querySelector('canvas[aria-label^="Phone screen"]'), v = document.querySelector('video');
+                        const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+                        let h = 0;
+                        for (let i = 0; i < d.length; i += 4 * 211) h = (h * 31 + d[i] + 7 * d[i + 1] + 13 * d[i + 2]) | 0;
+                        const n = v.buffered.length;
+                        return {h, lag: n ? v.buffered.end(n - 1) - v.currentTime : null, rs: v.readyState};
+                    }"""
+                    seen_h, lags = set(), []
+                    end = time.monotonic() + 4
+                    while time.monotonic() < end:
+                        got = p2.evaluate(sample)
+                        seen_h.add(got["h"])
+                        if got["lag"] is not None:
+                            lags.append(got["lag"])
+                        time.sleep(0.1)
+                    print(f"      plain-http playback: {len(seen_h)} distinct pictures in 4 s, lag max {max(lags, default=-1):.3f} s, "
+                          f"median {sorted(lags)[len(lags) // 2] if lags else -1:.3f} s")
+                    assert len(seen_h) >= 8, f"the picture barely moves over plain http ({len(seen_h)} distinct pictures in 4 s)"
+                    assert lags and max(lags) < 0.6, f"playback drifts behind the newest picture (max {max(lags, default=-1):.2f} s)"
+                    assert not p2.get_by_text("Live video isn't available").count(), "the Screen page still says live video isn't available"
+                    assert not p2.get_by_text("sends screenshots over the network").count(), "the Screen page fell back to screenshots"
+                    before = len(ctl(P1))
+                    x, y = at(p2, 0.25, 0.75, FOCUS)
+                    p2.mouse.move(x, y)
+                    p2.mouse.down()
+                    p2.mouse.up()
+                    until(lambda: any(m["type"] == "touch" and m["action"] == 1 for m in ctl(P1)[before:]),
+                          "the tap reaching the phone over plain http", 8)
+                    # Leaving the screen and pausing the wall ends every stream and removes every hidden video.
+                    p2.get_by_role("navigation", name="Main").get_by_role("link", name="Phones").first.click()
+                    btn = p2.get_by_role("button", name="Pause live wall")
+                    btn.wait_for(timeout=15000)
+                    btn.click()
+                    until(lambda: not status()["sessions"], "no sessions after Pause live wall over plain http", 8, 0.25)
+                    assert p2.locator("video").count() == 0, "hidden <video> elements were left on the page"
+                    assert not errors, f"console errors on the plain-http page: {errors[:3]}"
                 finally:
                     if ctx2 is not None:
                         ctx2.close()
-            check("over plain http the wall and the Screen page fall back to still pictures and say why", plain_http_falls_back)
+            check("over plain http the wall and the Screen page play live video, and a tap reaches the phone", plain_http_plays_live)
 
             # ---- the whole run ----
             def clean_console():

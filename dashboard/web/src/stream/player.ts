@@ -4,6 +4,7 @@
  * decoder falls behind, deltas are dropped until the next key frame (the picture freezes for a moment
  * instead of running late); and only the newest decoded frame is painted. */
 import { codecFromSps, splitNalus, withConfig } from "./annexb.ts";
+import { MsePlayback } from "./mse.ts";
 import { parseEvent, parseFrame, pingMsg } from "./protocol.ts";
 import type { Frame, StreamEvent } from "./protocol.ts";
 
@@ -19,17 +20,41 @@ export interface PlayerOptions {
   onSize?(width: number, height: number): void;
 }
 
-/** WebCodecs only exists on https pages (and localhost). Without it the page falls back to screenshots. */
-export function streamSupport(env: { isSecureContext: boolean; hasVideoDecoder: boolean }): { ok: boolean; message: string } {
+/** How the browser will decode the phone's video. WebCodecs is the fast path, but only exists on https pages (and
+ * localhost). Media Source Extensions work on any page, with a little more delay: the compatibility path. */
+export type Engine = "webcodecs" | "mse";
+
+export interface BrowserEnv {
+  isSecureContext: boolean;
+  hasVideoDecoder: boolean;
+  /** Media Source Extensions that can play H.264. Left out, it counts as absent. */
+  hasMediaSource?: boolean;
+}
+
+export function browserEnv(): BrowserEnv {
+  return {
+    isSecureContext: window.isSecureContext,
+    hasVideoDecoder: typeof VideoDecoder !== "undefined",
+    hasMediaSource: typeof MediaSource !== "undefined" && MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E"'),
+  };
+}
+
+/** Which engine plays live video here, or the plain-words reason there isn't one (the page falls back to screenshots). */
+export function streamSupport(env: BrowserEnv): { ok: boolean; message: string; engine: Engine | null } {
+  if (env.isSecureContext && env.hasVideoDecoder) return { ok: true, message: "", engine: "webcodecs" };
+  if (env.hasMediaSource) return { ok: true, message: "", engine: "mse" };
   if (!env.isSecureContext)
     return {
       ok: false,
+      engine: null,
       message:
         "Live video needs a secure page (https). Open the dashboard through its https address, or use pf-view for full-speed control.",
     };
-  if (!env.hasVideoDecoder)
-    return { ok: false, message: "This browser can't decode live video. Use a current Chrome, Edge or Safari, or use pf-view." };
-  return { ok: true, message: "" };
+  return {
+    ok: false,
+    engine: null,
+    message: "This browser can't decode live video. Use a current Chrome, Edge or Safari, or use pf-view.",
+  };
 }
 
 /** Reasons and close codes where trying again would only fail the same way. */
@@ -78,7 +103,10 @@ const PING_EVERY_MS = 2000;
 export class StreamPlayer {
   private o: PlayerOptions;
   private ws: WebSocket | null = null;
+  private engine: Engine = "webcodecs";
   private decoder: VideoDecoder | null = null;
+  private mse: MsePlayback | null = null;
+  private mseConfig: Uint8Array | null = null;
   private config: Uint8Array | null = null;
   private needKey = true;
   private newest: VideoFrame | null = null;
@@ -105,12 +133,12 @@ export class StreamPlayer {
   start(): void {
     if (!this.stopped) return;
     this.stopped = false;
-    const env = { isSecureContext: window.isSecureContext, hasVideoDecoder: typeof VideoDecoder !== "undefined" };
-    const support = streamSupport(env);
-    if (!support.ok) {
+    const support = streamSupport(browserEnv());
+    if (!support.ok || !support.engine) {
       this.setState("unsupported", support.message);
       return;
     }
+    this.engine = support.engine;
     this.retry = 0;
     this.everPainted = false;
     this.decoderFails = 0;
@@ -219,6 +247,11 @@ export class StreamPlayer {
       this.configure();
       return;
     }
+    if (this.engine === "mse") {
+      if (!this.mse && f.kind === "key" && this.config && !this.stopped) this.configureMse(); // rebuild after a failure
+      this.mse?.push(f.kind === "key", f.ptsUs, f.data);
+      return;
+    }
     let dec = this.decoder;
     if (!dec && f.kind === "key" && this.config && !this.stopped) {
       this.configure(); // a failure left no decoder: rebuild it from the cached config, and let this key frame start it
@@ -247,7 +280,37 @@ export class StreamPlayer {
     }
   }
 
+  /** Start the compatibility engine on this codec config. The same config again (a resync) changes nothing. */
+  private configureMse(): void {
+    const config = this.config;
+    if (!config) return;
+    if (this.mse && this.mseConfig && this.mseConfig.length === config.length && this.mseConfig.every((b, i) => b === config[i])) return;
+    this.dropDecoder();
+    try {
+      const made: MsePlayback = new MsePlayback(
+        {
+          canvas: this.o.canvas,
+          onPicture: () => {
+            if (this.mse === made) this.picturePainted();
+          },
+          onFailure: () => {
+            if (this.mse === made) this.onDecoderFailure();
+          },
+        },
+        config,
+      );
+      this.mse = made;
+      this.mseConfig = Uint8Array.from(config);
+    } catch {
+      this.onDecoderFailure();
+    }
+  }
+
   private configure(): void {
+    if (this.engine === "mse") {
+      this.configureMse();
+      return;
+    }
     const config = this.config;
     if (!config) return;
     const sps = splitNalus(config).find((n) => n.length > 3 && (n[0] & 0x1f) === 7);
@@ -296,6 +359,9 @@ export class StreamPlayer {
   }
 
   private dropDecoder(): void {
+    this.mse?.close();
+    this.mse = null;
+    this.mseConfig = null;
     const d = this.decoder;
     this.decoder = null;
     if (d && d.state !== "closed") {
@@ -329,6 +395,11 @@ export class StreamPlayer {
     const ctx = c.getContext("2d");
     if (ctx) ctx.drawImage(frame, 0, 0, c.width, c.height);
     frame.close();
+    this.picturePainted();
+  }
+
+  /** A picture is on the canvas, from either engine. */
+  private picturePainted(): void {
     this.painted++;
     this.decoderFails = 0;
     this.everPainted = true;

@@ -3,7 +3,7 @@ import { api, phoneName, usePoll, type ActionResult, type MappingState, type Pho
 import { navigate } from "../App";
 import HubPlug, { HubBanner } from "../components/HubPlug";
 import StreamCanvas, { useTabVisible } from "../components/StreamCanvas";
-import { streamSupport } from "../stream/player";
+import { browserEnv, streamSupport } from "../stream/player";
 import { Battery, ConfirmButton, Dot, ErrorLine, Modal, Tape, Temp, stateColor, stateText, useAction, useToast } from "../components/ui";
 
 /** The headline: one plain sentence about the lab, naming the phones that need attention. */
@@ -339,7 +339,7 @@ export default function PhonesPage() {
   const power = usePoll<PowerStatus>("/api/power", 15000);
   const [wallPaused, setWallPaused] = useState(false);
   const visible = useTabVisible();
-  const support = useMemo(() => streamSupport({ isSecureContext: window.isSecureContext, hasVideoDecoder: typeof VideoDecoder !== "undefined" }), []);
+  const support = useMemo(() => streamSupport(browserEnv()), []);
   // Live video on the tiles; they let go of the phones while the tab is hidden or the wall is paused.
   const stream = support.ok && visible && !wallPaused;
 

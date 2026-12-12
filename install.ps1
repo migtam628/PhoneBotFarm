@@ -642,7 +642,7 @@ function Install-TailscaleStep {
     Enable-TailscaleHttps $ts
 }
 
-# Browsers only decode live video on an https page. Tailscale Serve gives the dashboard one (https://<this PC>.<your
+# Live video is fastest on an https page (plain http works, with a little more delay). Tailscale Serve gives the dashboard one (https://<this PC>.<your
 # tailnet>.ts.net, reachable by your tailnet only). If the tailnet hasn't turned HTTPS on yet the command can wait
 # for that, so it gets half a minute and a failure is a warning, not an error.
 function Enable-TailscaleHttps([string]$ts) {
@@ -663,10 +663,10 @@ function Enable-TailscaleHttps([string]$ts) {
             Write-Warn "Tailscale couldn't set up the https address yet. Turn on HTTPS certificates (see below), then run: tailscale serve --bg $DashboardPort"
         }
     } else {
-        Write-Info "Once Tailscale is connected, run: tailscale serve --bg $DashboardPort   (the https address live video needs)"
+        Write-Info "Once Tailscale is connected, run: tailscale serve --bg $DashboardPort   (the https address, for the fastest live video)"
     }
     Write-Info "One time, in your Tailscale admin console (https://login.tailscale.com/admin/dns): turn on HTTPS Certificates."
-    Write-Info "Without https the dashboard still works but shows still pictures. pf-view gives full speed from a computer next to the farm."
+    Write-Info "Without https live video still works, with a little more delay. pf-view gives full speed from a computer next to the farm."
 }
 
 function Test-InstallStep {
