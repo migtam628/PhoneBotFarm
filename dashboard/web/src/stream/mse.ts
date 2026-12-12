@@ -52,6 +52,10 @@ export class MsePlayback {
   private raf = 0;
   private drawnFrames = -1;
   private drawnTime = -1;
+  private pictures = 0;
+  /** Media time received but not yet buffered, in timescale ticks: waiting in the queue, and in the append now in flight. */
+  private queuedTicks = 0;
+  private appendingTicks = 0;
 
   constructor(opts: MseOptions, config: Uint8Array) {
     this.o = opts;
@@ -106,6 +110,7 @@ export class MsePlayback {
     if (!sample.length) return;
     if (this.queue.length > QUEUE_LIMIT) {
       this.queue = []; // the browser is behind: start over at the next key frame
+      this.queuedTicks = 0;
       this.sawKey = false;
       this.lastPtsUs = null;
       if (!key) return;
@@ -116,7 +121,19 @@ export class MsePlayback {
     this.lastPtsUs = ptsUs;
     this.queue.push(fragment({ sequence: ++this.sequence, baseTime: this.baseTime, duration, key, sample }));
     this.baseTime += duration;
+    this.queuedTicks += duration;
     this.pump();
+  }
+
+  /** How far the playhead is behind the newest picture received, in milliseconds, counting pictures still queued
+   *  or being appended. Null before the first picture reaches the canvas. */
+  get bufferMs(): number | null {
+    const sb = this.buffer;
+    if (!sb || this.closed || !this.pictures) return null;
+    const n = sb.buffered.length;
+    const buffered = n ? sb.buffered.end(n - 1) - this.video.currentTime : 0;
+    const waiting = (this.queuedTicks + this.appendingTicks) / TIMESCALE;
+    return Math.max(0, Math.round((Math.max(0, buffered) + waiting) * 1000));
   }
 
   close(): void {
@@ -146,6 +163,8 @@ export class MsePlayback {
     if (!sb || sb.updating || this.closed || this.failed || !this.queue.length) return;
     const chunk = join(this.queue);
     this.queue = [];
+    this.appendingTicks = this.queuedTicks;
+    this.queuedTicks = 0;
     try {
       sb.appendBuffer(chunk as BufferSource);
     } catch {
@@ -157,6 +176,7 @@ export class MsePlayback {
   private afterAppend(): void {
     const sb = this.buffer;
     if (!sb || this.closed || this.failed) return;
+    this.appendingTicks = 0; // what was in flight is now in the buffered range
     const v = this.video;
     if (v.paused) v.play().catch(() => {});
     const n = sb.buffered.length;
@@ -190,6 +210,7 @@ export class MsePlayback {
     const ctx = c.getContext("2d");
     if (!ctx || !c.width || !c.height) return;
     ctx.drawImage(v, 0, 0, c.width, c.height);
+    this.pictures++;
     this.o.onPicture();
   }
 }

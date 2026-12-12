@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { androidKey } from "../stream/keymap";
 import { keyMsg, pasteMsg, scrollMsg, textMsg, touchMsg, type StreamEvent } from "../stream/protocol";
-import { StreamPlayer, type PlayerState } from "../stream/player";
+import { StreamPlayer, type PlayerState, type StreamStats } from "../stream/player";
 import { PointerSlots, pictureFraction } from "../stream/touch";
 import { clamp01, containedRect, toFraction } from "../screenMath";
 
@@ -34,7 +34,7 @@ interface Props {
   quiet?: boolean;
   onEvent?: (e: StreamEvent) => void;
   onState?: (s: PlayerState, detail?: string) => void;
-  onStats?: (s: { fps: number; rttMs: number | null }) => void;
+  onStats?: (s: StreamStats) => void;
   onShape?: (w: number, h: number) => void;
   playerRef?: { current: StreamHandle | null };
   className?: string;

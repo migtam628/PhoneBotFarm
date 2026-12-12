@@ -234,6 +234,8 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
                 page.wait_for_url(f"**/screen/{P1}", timeout=10000)
                 until(lambda: any(n >= 8 for n in painted(page, FOCUS)), "the focus canvas to paint", 15)
                 assert page.locator("canvas").count() == 1, "expected the focus canvas to be the only live canvas"
+                page.get_by_text("fast video").wait_for(timeout=6000)  # the once-a-second readout names the engine
+                assert not page.get_by_text("compatibility video, ").count(), "a secure page should not be on the compatibility engine"
             check("a tile opens /screen/<serial> and the focus canvas paints", open_focus)
 
             def drag():
@@ -372,6 +374,9 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
                     p2.get_by_title("Open PF-01's screen").click()
                     p2.wait_for_url(f"**/screen/{P1}", timeout=10000)
                     until(lambda: (painted(p2, FOCUS) or [0])[0] >= 8, "the focus canvas painted over plain http", 25)
+                    readout = p2.get_by_text("compatibility video, ")
+                    readout.wait_for(timeout=8000)
+                    assert "ms buffered" in readout.inner_text(), f"the readout has no buffer figure: {readout.inner_text()!r}"
                     # Keeps moving, and stays near the newest picture instead of drifting behind it.
                     sample = """() => {
                         const c = document.querySelector('canvas[aria-label^="Phone screen"]'), v = document.querySelector('video');

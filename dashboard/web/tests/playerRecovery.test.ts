@@ -80,7 +80,7 @@ function frame(kind: 0 | 1 | 2, data: number[]): ArrayBuffer {
   return b;
 }
 
-function lab() {
+function lab(onStats: (s: unknown) => void = () => {}) {
   FakeDecoder.all = [];
   FakeSocket.all = [];
   const timeouts: Array<() => void> = [];
@@ -103,7 +103,7 @@ function lab() {
     url: "wss://lab/api/stream/R58X0101AAA",
     canvas: canvas as unknown as HTMLCanvasElement,
     onState: (s) => states.push(s),
-    onStats() {},
+    onStats,
     onEvent() {},
   });
   player.start();
@@ -203,5 +203,19 @@ test("a picture on the screen clears the failure count", () => {
   assert.notEqual(t.states[t.states.length - 1], "unsupported");
   assert.equal(FakeDecoder.all.length, 5, "every failure was followed by a rebuilt decoder");
   assert.equal(t.latest().decoded.length, 1, "still recovering in place");
+  t.player.stop();
+});
+
+test("the once-a-second stats say which engine is playing, and the fast engine has no buffer figure", () => {
+  const got: Array<{ fps: number; engine: string; bufferMs: number | null }> = [];
+  const t = lab((s) => got.push(s as (typeof got)[number]));
+  t.send(0, CONFIG);
+  t.send(1, KEY);
+  t.paint(t.latest());
+  (t.player as unknown as { report(): void }).report();
+  assert.equal(got.length, 1);
+  assert.equal(got[0].fps, 1);
+  assert.equal(got[0].engine, "webcodecs");
+  assert.equal(got[0].bufferMs, null);
   t.player.stop();
 });
