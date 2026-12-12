@@ -448,6 +448,37 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
                         ctx2.close()
             check("over plain http the wall and the Screen page play live video, and a tap reaches the phone", plain_http_plays_live)
 
+            # ---- a phone whose scrcpy server crashes at startup (like a Galaxy A10e on Android 9) ----
+            def a_crashing_phone_is_explained():
+                (fake / "scrcpy").mkdir(exist_ok=True)
+                (fake / "logcat").mkdir(exist_ok=True)
+                (fake / "scrcpy" / f"{P3}.die").write_text("Aborted")
+                (fake / "logcat" / P3).write_text(
+                    "I/ActivityManager(  700): Start proc 12001:com.example.chat/u0a99 for service\n"
+                    "F/libc    (11999): Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 11999 (main), pid 11999 (app_process)\n"
+                    f"E/scrcpy  (11999): giving up on {P3} at 192.168.7.20\n")
+                starts = lambda: sum(1 for ln in (fake / "log").read_text().splitlines() if ln.startswith(P3) and "com.genymobile.scrcpy.Server" in ln)
+                before = starts()                  # earlier checks started this phone's server too
+                page.goto(f"{base}/screen/{P3}")
+                banner = page.get_by_text("Live video isn't available")
+                banner.wait_for(timeout=20000)
+                shown = banner.inner_text()
+                assert "didn't start: Aborted." in shown and "Fatal signal 6" in shown, f"the page does not say why:\n{shown}"
+                assert "Showing screenshots instead" in shown, shown
+                assert P3 not in shown and "192.168.7.20" not in shown, f"the page text leaks a serial or an address:\n{shown}"
+                assert starts() - before == 3, f"expected exactly 3 tries before giving up, the phone's server was started {starts() - before} times"
+                page.evaluate("""() => { window.__copied = null;
+                    Object.defineProperty(navigator, 'clipboard', {value: {writeText: async (t) => { window.__copied = t; }}, configurable: true}); }""")
+                page.get_by_role("button", name="Copy diagnostics").click()
+                page.get_by_text("Diagnostics copied").wait_for(timeout=10000)
+                report = page.evaluate("window.__copied")
+                assert isinstance(report, str) and "Video: off - The phone's scrcpy server didn't start: Aborted. Phone log: " in report, report
+                assert "Fatal signal 6" in report, report
+                for private in (P3, "192.168.7.20", "127.0.0.1", socket.gethostname()):
+                    assert private not in report, f"the copied report leaks {private!r}:\n{report}"
+                print("      crash report:\n        " + report.strip().replace("\n", "\n        "))
+            check("a phone whose server crashes at start is given up on after 3 tries, with the reason on the page and in the report", a_crashing_phone_is_explained)
+
             # ---- the whole run ----
             def clean_console():
                 assert not csp, f"CSP violations: {csp}"

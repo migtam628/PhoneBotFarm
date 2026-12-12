@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { backoffMs, closedText, shouldReconnect, streamSupport } from "../src/stream/player.ts";
+import { asSentence, backoffMs, closedText, MAX_START_FAILS, shouldGiveUp, shouldReconnect, streamSupport } from "../src/stream/player.ts";
 
 test("test_unsupported_when_insecure: plain http cannot decode, and the message points to pf-view", () => {
   const r = streamSupport({ isSecureContext: false, hasVideoDecoder: false });
@@ -78,4 +78,23 @@ test("closedText says what to do for each reason that stops the stream, and uses
   assert.match(closedText(1000, "version", ""), /reload|installer/i);
   assert.equal(closedText(1000, "start-failed", "The phone didn't answer in time."), "The phone didn't answer in time.");
   assert.ok(closedText(1006, "", "").length > 0);
+});
+
+test("a phone whose server will not start is given up on after a few tries, so the page can show why", () => {
+  assert.equal(MAX_START_FAILS, 3);
+  assert.equal(shouldGiveUp("start-failed", 2), false);
+  assert.equal(shouldGiveUp("start-failed", 3), true);
+  assert.equal(shouldGiveUp("start-failed", 4), true);
+});
+
+test("only failures to start count: a dropped link, a lost phone or a full wall keep trying", () => {
+  for (const reason of ["", "device-lost", "offline", "limit", "shutdown"]) assert.equal(shouldGiveUp(reason, 99), false, reason);
+});
+
+test("a reason is shown as a sentence, whatever the server ended it with", () => {
+  assert.equal(asSentence("It stopped"), "It stopped.");
+  assert.equal(asSentence("It stopped."), "It stopped.");
+  assert.equal(asSentence("Fatal signal 6 (SIGABRT)  "), "Fatal signal 6 (SIGABRT).");
+  assert.equal(asSentence("Really?"), "Really?");
+  assert.equal(asSentence(""), "");
 });

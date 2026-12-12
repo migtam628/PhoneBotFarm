@@ -1067,3 +1067,72 @@ def test_app_shutdown_stops_phone_servers(stream_lab, lab, monkeypatch):
             recv(ws)
         assert poll(lambda: servers())                                         # idle timer is 60 s: still running
     assert not servers()                                                       # the app's shutdown stopped it
+
+
+# ---------- a server that dies without saying why ----------
+
+SILENT_CRASH_LOG = """\
+I/ActivityManager(  700): Start proc 12001:com.example.chat/u0a99 for service
+E/chatty  ( 1234): uid=2000(shell) app_process identical 3 lines
+F/libc    (11999): Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 11999 (main), pid 11999 (app_process)
+E/other   (  555): unrelated trouble in some other app
+F/DEBUG   (12010): Abort message: 'art/runtime/class_linker.cc:42] Check failed: dex version'
+I/scrcpy  (11999): starting for {serial} on 192.168.7.20
+"""
+
+
+def test_a_server_that_aborts_without_a_word_is_explained_from_the_phones_crash_log(stream_lab, scrcpy):
+    P1 = stream_lab[0]
+    scrcpy.die(P1, "Aborted")
+    scrcpy.logcat(P1, SILENT_CRASH_LOG.format(serial=P1))
+
+    async def body():
+        with pytest.raises(stream.StreamError) as e:
+            await stream.attach(P1, "focus")
+        d = e.value.detail
+        assert e.value.reason == "start-failed"
+        assert d.startswith("The phone's scrcpy server didn't start: Aborted. Phone log: "), d
+        assert "Fatal signal 6" in d and "Abort message" in d, d
+        assert "unrelated trouble" not in d and "ActivityManager" not in d, "only the lines about the crash are kept"
+        assert P1 not in d and "192.168.7.20" not in d, "no serial or address in text that gets pasted around"
+        assert len(d) < 700, len(d)
+    run(body)
+
+
+def test_a_server_that_explains_itself_does_not_trigger_a_log_pull(stream_lab, scrcpy, lab):
+    P1 = stream_lab[0]
+    scrcpy.die(P1, "[server] ERROR: Could not open video stream")
+    scrcpy.logcat(P1, SILENT_CRASH_LOG.format(serial=P1))
+
+    async def body():
+        with pytest.raises(stream.StreamError) as e:
+            await stream.attach(P1, "focus")
+        assert "Could not open video stream" in e.value.detail and "Fatal signal" not in e.value.detail
+        assert not log_lines(lab, "logcat"), "a server that already said why needs no log pull"
+    run(body)
+
+
+def test_an_unreadable_crash_log_leaves_the_plain_message(stream_lab, scrcpy):
+    P1 = stream_lab[0]
+    scrcpy.die(P1, "Aborted")
+    scrcpy.logcat(P1, None)
+
+    async def body():
+        with pytest.raises(stream.StreamError) as e:
+            await stream.attach(P1, "focus")
+        assert e.value.detail == "The phone's scrcpy server didn't start: Aborted"
+    run(body)
+
+
+def test_a_crash_log_full_of_matches_is_cut_to_the_last_few_lines(stream_lab, scrcpy):
+    P1 = stream_lab[0]
+    scrcpy.die(P1, "Aborted")
+    scrcpy.logcat(P1, "".join(f"F/libc    ({n}): Fatal signal 6 number {n} " + "x" * 300 + "\n" for n in range(60)))
+
+    async def body():
+        with pytest.raises(stream.StreamError) as e:
+            await stream.attach(P1, "focus")
+        d = e.value.detail
+        assert "number 59" in d and "number 0 " not in d, "the newest lines win"
+        assert len(d) < 900, len(d)
+    run(body)

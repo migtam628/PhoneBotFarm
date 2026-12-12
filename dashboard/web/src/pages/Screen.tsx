@@ -3,7 +3,7 @@ import { api, phoneName, usePoll, type Phone, type PhonesData } from "../api";
 import { navigate } from "../App";
 import DiagnosticsButton from "../components/DiagnosticsButton";
 import StreamCanvas, { useTabVisible, type StreamHandle } from "../components/StreamCanvas";
-import { describeVideo, type PlayerState, type StreamStats } from "../stream/player";
+import { asSentence, describeVideo, RECONNECTING, type PlayerState, type StreamStats } from "../stream/player";
 import { keyMsg, pasteMsg, syncMsg, textMsg, wakeMsg, type SkipReason, type StreamEvent } from "../stream/protocol";
 import { skipReasonText, syncSummary } from "../stream/sync";
 import {
@@ -337,6 +337,7 @@ function FocusView({ serial, phones, current }: { serial: string; phones: Phone[
   const everLive = useRef(false);
   const visible = useTabVisible();
   const [fallback, setFallback] = useState("");
+  const [problem, setProblem] = useState("");
   const [shape, setShape] = useState<{ w: number; h: number } | null>(null);
   const [stats, setStats] = useState<StreamStats | null>(null);
   const [text, setText] = useState("");
@@ -368,6 +369,10 @@ function FocusView({ serial, phones, current }: { serial: string; phones: Phone[
   };
   const onState = (s: PlayerState, detail?: string) => {
     if (s === "live") everLive.current = true;
+    // Why video is not running, for Copy diagnostics: the server's own reason, kept until a picture is live again
+    // (not the bare "Reconnecting…", and not wiped while the next try is connecting).
+    if (s === "live") setProblem("");
+    else if ((s === "waiting" || s === "closed") && detail && detail !== RECONNECTING) setProblem(detail);
     if (s === "unsupported" || (s === "closed" && !everLive.current)) setFallback(detail ?? "");
   };
   const tick = (key: string, v: boolean) =>
@@ -387,7 +392,7 @@ function FocusView({ serial, phones, current }: { serial: string; phones: Phone[
     return (
       <div>
         <div className="mb-5 flex flex-wrap items-center gap-3 rounded-md border border-line bg-panel px-3 py-2 text-muted">
-          <span className="max-w-[70ch]">Live video isn't available: {fallback} Showing screenshots instead.</span>
+          <span className="max-w-[70ch]">Live video isn't available: {asSentence(fallback)} Showing screenshots instead.</span>
           <button
             className="btn small"
             onClick={() => {
@@ -442,7 +447,7 @@ function FocusView({ serial, phones, current }: { serial: string; phones: Phone[
           </p>
         )}
         <div className="mt-3 flex justify-center">
-          <DiagnosticsButton phone={current} stats={stats} fallback="" />
+          <DiagnosticsButton phone={current} stats={stats} fallback="" problem={problem} />
         </div>
       </div>
 

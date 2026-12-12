@@ -94,3 +94,26 @@ test("a phone with no temperature or battery reading leaves those out", () => {
   const text = diagnosticsText({ ...base, phone: { ...phone, battery: null, temp: null } });
   assert.match(text, /^Phone: SM-A166U, Android 15$/m);
 });
+
+test("a phone whose live video keeps failing to start says so instead of showing a speed", () => {
+  const text = diagnosticsText({
+    ...base,
+    stats: { fps: 0, rttMs: 1, engine: "webcodecs", bufferMs: null },
+    problem: "The phone's scrcpy server didn't start: Aborted. Phone log: F/libc: Fatal signal 6 (SIGABRT)",
+  });
+  assert.match(text, /^Video: not running - The phone's scrcpy server didn't start: Aborted\. Phone log: F\/libc: Fatal signal 6 \(SIGABRT\)$/m);
+  assert.ok(!/^Speed:/m.test(text), "no speed line for video that is not running");
+});
+
+test("a problem the page has already turned into 'Video: off' is not said twice", () => {
+  const text = diagnosticsText({ ...base, stats: null, fallback: "No encoder.", problem: "No encoder." });
+  assert.equal(text.match(/No encoder\./g)?.length, 1);
+});
+
+test("a serial or an address inside a problem or a reason is masked before it can be pasted", () => {
+  for (const key of ["problem", "fallback"] as const) {
+    const text = diagnosticsText({ ...base, [key]: "RF8N50P3STZ refused 192.168.1.50 and aa:bb:cc:dd:ee:ff, also 100.64.1.2" });
+    for (const secret of ["RF8N50P3STZ", "192.168.1.50", "aa:bb:cc:dd:ee:ff", "100.64.1.2"]) assert.ok(!text.includes(secret), `${secret} leaked via ${key}`);
+    assert.match(text, /<phone> refused <address> and <address>, also <address>/);
+  }
+});

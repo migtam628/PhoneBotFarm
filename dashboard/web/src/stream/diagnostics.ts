@@ -10,6 +10,8 @@ export interface DiagnosticsInput {
   stats: StreamStats | null;
   /** Why live video is off (the page shows screenshots instead), or "" while it is on. */
   fallback: string;
+  /** The latest reason the phone's video could not start or had to stop, while the page is still trying; "" if none. */
+  problem?: string;
   browser: { userAgent: string; secure: boolean; webcodecs: boolean; mse: boolean };
   phone: Phone;
   /** The computer running the dashboard, or null when it could not be asked. */
@@ -19,13 +21,19 @@ export interface DiagnosticsInput {
 
 const yesNo = (v: boolean) => (v ? "yes" : "no");
 
+/** The report is pasted into chats: whatever the computer wrote must not carry a serial number or an address. */
+const masked = (text: string, serial: string) =>
+  (serial ? text.split(serial).join("<phone>") : text).replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b|\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\b/gi, "<address>");
+
 export function diagnosticsText(i: DiagnosticsInput): string {
   const lines = ["PhoneBotFarm live control diagnostics"];
 
-  if (i.fallback) lines.push(`Video: off - ${i.fallback}`);
+  const problem = i.fallback ? "" : (i.problem ?? "");
+  if (i.fallback) lines.push(`Video: off - ${masked(i.fallback, i.phone.serial)}`);
+  else if (problem) lines.push(`Video: not running - ${masked(problem, i.phone.serial)}`);
   else if (i.stats) lines.push(`Video: ${describeVideo(i.stats.engine, i.stats.bufferMs)}`);
   else lines.push("Video: no picture yet");
-  if (i.stats && !i.fallback)
+  if (i.stats && !i.fallback && !problem)
     lines.push(`Speed: ${i.stats.fps} frames a second${i.stats.rttMs != null ? `, link delay ${i.stats.rttMs} ms` : ""}`);
 
   lines.push(`Page: ${i.browser.secure ? "secure (https)" : "plain http (no secure page)"}`);
