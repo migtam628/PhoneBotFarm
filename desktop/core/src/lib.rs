@@ -41,6 +41,8 @@ pub struct MenuModel {
     pub status: String,
     pub can_open: bool,
     pub can_restart: bool,
+    /// The dashboard window can be switched to full screen, which needs a dashboard to show.
+    pub full_screen_enabled: bool,
     pub setup_title: &'static str,
     pub icon: Icon,
 }
@@ -68,6 +70,7 @@ pub fn menu_model(state: DashboardState) -> MenuModel {
             status: "Not set up yet".into(),
             can_open: false,
             can_restart: false,
+            full_screen_enabled: false,
             setup_title: "Set up PhoneBotFarm…",
             icon: Icon::Down,
         },
@@ -75,6 +78,7 @@ pub fn menu_model(state: DashboardState) -> MenuModel {
             status: "Dashboard isn't running".into(),
             can_open: false,
             can_restart: true,
+            full_screen_enabled: false,
             setup_title: "Update PhoneBotFarm…",
             icon: Icon::Down,
         },
@@ -82,6 +86,7 @@ pub fn menu_model(state: DashboardState) -> MenuModel {
             status: format!("Dashboard running on port {port}"),
             can_open: true,
             can_restart: true,
+            full_screen_enabled: true,
             setup_title: "Update PhoneBotFarm…",
             icon: Icon::Running,
         },
@@ -255,6 +260,13 @@ mod tests {
         let up = menu_model(DashboardState::Running { port: 8080 });
         assert!(up.can_open && up.can_restart && up.status.contains("8080"));
         assert!(up.icon == Icon::Running && down.icon == Icon::Down && setup.icon == Icon::Down);
+    }
+
+    #[test]
+    fn full_screen_is_offered_only_when_the_dashboard_runs() {
+        assert!(!menu_model(DashboardState::NotSetUp).full_screen_enabled);
+        assert!(!menu_model(DashboardState::Stopped { port: 8080 }).full_screen_enabled);
+        assert!(menu_model(DashboardState::Running { port: 8080 }).full_screen_enabled);
     }
 
     #[test]
