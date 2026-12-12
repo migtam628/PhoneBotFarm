@@ -409,6 +409,32 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
                     p2.mouse.up()
                     until(lambda: any(m["type"] == "touch" and m["action"] == 1 for m in ctl(P1)[before:]),
                           "the tap reaching the phone over plain http", 8)
+                    # Copy diagnostics on a page with no modern clipboard: the old way copies it, and nothing private is in it.
+                    p2.evaluate("""() => {
+                        window.__copied = null; window.__copyResult = true;
+                        const select = HTMLTextAreaElement.prototype.select;
+                        HTMLTextAreaElement.prototype.select = function () { window.__lastSelected = this.value; return select.call(this); };
+                        document.execCommand = (cmd) => { if (cmd === 'copy') { window.__copied = window.__lastSelected; return window.__copyResult; } return false; };
+                    }""")
+                    assert p2.evaluate("navigator.clipboard === undefined"), "this page has a modern clipboard, so the old way is not being exercised"
+                    p2.get_by_role("button", name="Copy diagnostics").click()
+                    p2.get_by_text("Diagnostics copied").wait_for(timeout=10000)
+                    report = p2.evaluate("window.__copied")
+                    assert isinstance(report, str), "nothing was copied"
+                    scrcpy_version = page.request.get(base + "/api/host").json()["scrcpy_server"]
+                    assert scrcpy_version, "the dashboard did not report its scrcpy server version"
+                    for want in ("PhoneBotFarm live control diagnostics", "Video: compatibility video, ", "ms buffered", "Speed: ",
+                                 "Page: plain http", "Browser: ", "Phone: ", f"scrcpy server {scrcpy_version}", "adb 37.0.3-fake", "dashboard "):
+                        assert want in report, f"the copied report is missing {want!r}:\n{report}"
+                    for private in (P1, "pf-lab.test", "127.0.0.1", socket.gethostname()):
+                        assert private not in report, f"the copied report leaks {private!r}:\n{report}"
+                    print("      copied report:\n        " + report.strip().replace("\n", "\n        "))
+                    # A browser that refuses to copy shows the text to copy by hand instead.
+                    p2.evaluate("window.__copyResult = false")
+                    p2.get_by_role("button", name="Copy diagnostics").click()
+                    p2.get_by_text("This browser would not copy for you").wait_for(timeout=10000)
+                    shown = p2.locator("textarea[readonly]").input_value()
+                    assert "PhoneBotFarm live control diagnostics" in shown and "Video: " in shown, f"the by-hand text is wrong:\n{shown}"
                     # Leaving the screen and pausing the wall ends every stream and removes every hidden video.
                     p2.get_by_role("navigation", name="Main").get_by_role("link", name="Phones").first.click()
                     btn = p2.get_by_role("button", name="Pause live wall")

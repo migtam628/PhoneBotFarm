@@ -90,6 +90,7 @@ export interface HostInfo {
   disk: { total: number; used: number };
   cpu_temp: number | null;
   adb_version: string;
+  scrcpy_server?: string;
   services: { unit: string; name: string; state: string }[];
   stf: { installed: boolean; supported?: boolean; compose?: boolean; error?: string; containers: { name: string; state: string; status: string }[]; url?: string };
   tailscale: { installed: boolean; connected?: boolean; ip?: string };

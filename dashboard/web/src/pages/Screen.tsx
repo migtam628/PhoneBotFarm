@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, phoneName, usePoll, type Phone, type PhonesData } from "../api";
 import { navigate } from "../App";
+import DiagnosticsButton from "../components/DiagnosticsButton";
 import StreamCanvas, { useTabVisible, type StreamHandle } from "../components/StreamCanvas";
 import { describeVideo, type PlayerState, type StreamStats } from "../stream/player";
 import { keyMsg, pasteMsg, syncMsg, textMsg, wakeMsg, type SkipReason, type StreamEvent } from "../stream/protocol";
@@ -385,7 +386,7 @@ function FocusView({ serial, phones, current }: { serial: string; phones: Phone[
   if (fallback)
     return (
       <div>
-        <p className="mb-5 flex flex-wrap items-center gap-3 rounded-md border border-line bg-panel px-3 py-2 text-muted">
+        <div className="mb-5 flex flex-wrap items-center gap-3 rounded-md border border-line bg-panel px-3 py-2 text-muted">
           <span className="max-w-[70ch]">Live video isn't available: {fallback} Showing screenshots instead.</span>
           <button
             className="btn small"
@@ -396,7 +397,8 @@ function FocusView({ serial, phones, current }: { serial: string; phones: Phone[
           >
             Try live video again
           </button>
-        </p>
+          <DiagnosticsButton phone={current} stats={null} fallback={fallback} />
+        </div>
         <ShotScreen serial={serial} />
       </div>
     );
@@ -439,6 +441,9 @@ function FocusView({ serial, phones, current }: { serial: string; phones: Phone[
             {" · "}{describeVideo(stats.engine, stats.bufferMs)}
           </p>
         )}
+        <div className="mt-3 flex justify-center">
+          <DiagnosticsButton phone={current} stats={stats} fallback="" />
+        </div>
       </div>
 
       <div className="grid flex-1 gap-5">

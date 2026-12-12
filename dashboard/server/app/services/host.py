@@ -20,7 +20,7 @@ from pathlib import Path
 import psutil
 
 from ..config import PLATFORM, REPO_DIR, settings
-from . import adb
+from . import adb, scrcpy_proto
 
 LINUX_SERVICES = [
     ("adb", "adb server"),
@@ -178,7 +178,7 @@ async def info() -> dict:
         "platform": PLATFORM, "hostname": socket.gethostname(), "lan_ip": _lan_ip(), "uptime": _uptime(),
         "load": [round(x, 2) for x in load], "cpus": os.cpu_count(),
         "memory": _meminfo(), "disk": {"total": disk.total, "used": disk.used},
-        "cpu_temp": _cpu_temp(), "adb_version": adb_ver,
+        "cpu_temp": _cpu_temp(), "adb_version": adb_ver, "scrcpy_server": scrcpy_proto.VERSION,
         "services": [{"unit": u, "name": n, "state": st} for (u, n), st in zip(SERVICES, svc_states)],
         "stf": stf, "tailscale": ts, "time": time.time(),
     }

@@ -4,6 +4,7 @@ import time
 
 from PIL import Image
 
+from app.services import scrcpy_proto
 from conftest import PASSWORD
 
 
@@ -220,6 +221,7 @@ def test_password_change(client):
 def test_host_info(client):
     h = client.get("/api/host").json()
     assert h["adb_version"] == "37.0.3-fake"
+    assert h["scrcpy_server"] == scrcpy_proto.VERSION  # the Screen page's diagnostics quote it
     linux = h["platform"] == "linux"
     assert {s["unit"] for s in h["services"]} >= ({"adb", "pf-health.timer"} if linux else {"adb", "pf-health"})
     assert h["stf"].get("supported", True) is linux  # STF is Linux only
