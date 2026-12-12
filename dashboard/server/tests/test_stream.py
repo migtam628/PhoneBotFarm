@@ -1019,6 +1019,13 @@ def test_csp_allows_same_origin_websocket(client):
     assert "connect-src 'self'" in csp
 
 
+def test_csp_lets_the_page_play_its_own_live_video(client):
+    """The plain-http engine plays the phone's video from a blob: URL; without media-src the page's CSP blocks it."""
+    csp = client.get("/api/stream/status").headers["content-security-policy"]
+    media = next(d for d in csp.split(";") if d.strip().startswith("media-src"))
+    assert media.split()[1:] == ["'self'", "blob:"]
+
+
 def test_app_shutdown_stops_phone_servers(stream_lab, lab, monkeypatch):
     """Stopping the dashboard must not leave scrcpy servers running on the phones."""
     monkeypatch.setattr(stream, "IDLE_STOP_SECONDS", 60)

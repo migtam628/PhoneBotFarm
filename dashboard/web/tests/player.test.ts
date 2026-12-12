@@ -21,6 +21,30 @@ test("a secure page with a VideoDecoder is supported", () => {
   assert.equal(r.ok, true);
 });
 
+test("a plain-http page still gets live video through Media Source Extensions", () => {
+  const r = streamSupport({ isSecureContext: false, hasVideoDecoder: false, hasMediaSource: true });
+  assert.equal(r.ok, true);
+  assert.equal(r.engine, "mse");
+  assert.equal(r.message, "");
+});
+
+test("a secure page with a VideoDecoder uses WebCodecs even where Media Source Extensions exist", () => {
+  const r = streamSupport({ isSecureContext: true, hasVideoDecoder: true, hasMediaSource: true });
+  assert.equal(r.ok, true);
+  assert.equal(r.engine, "webcodecs");
+});
+
+test("a secure page without a VideoDecoder falls back to Media Source Extensions", () => {
+  const r = streamSupport({ isSecureContext: true, hasVideoDecoder: false, hasMediaSource: true });
+  assert.equal(r.engine, "mse");
+});
+
+test("with neither engine there is no live video and no engine", () => {
+  const r = streamSupport({ isSecureContext: false, hasVideoDecoder: false, hasMediaSource: false });
+  assert.equal(r.ok, false);
+  assert.equal(r.engine, null);
+});
+
 test("sign-in, origin and unknown-phone closes never reconnect", () => {
   for (const code of [4401, 4403, 4404]) assert.equal(shouldReconnect(code, ""), false, String(code));
 });

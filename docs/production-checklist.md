@@ -35,7 +35,7 @@ You need: the Beelink mini PC with Ubuntu Server 24.04 installed (guide 6.1), th
   It ends with a list of checks, all marked OK, and prints the dashboard address and password. Save the password in your password manager.
 - [ ] Reboot (`sudo reboot`), then SSH in again.
 - [ ] Log in to Tailscale once: `sudo tailscale up`, and open the link it prints.
-- [ ] In the Tailscale admin console (login.tailscale.com/admin/dns), turn on **HTTPS Certificates** (once, for the whole tailnet). Then `sudo tailscale serve --bg 8080` on the host, and `sudo tailscale serve status` shows the `https://pf-host.<tailnet>.ts.net` address. Live video only works on that https address; the plain `http://HOST-IP:8080` address shows still pictures.
+- [ ] In the Tailscale admin console (login.tailscale.com/admin/dns), turn on **HTTPS Certificates** (once, for the whole tailnet). Then `sudo tailscale serve --bg 8080` on the host, and `sudo tailscale serve status` shows the `https://pf-host.<tailnet>.ts.net` address. Live video is fastest on that https address; the plain `http://HOST-IP:8080` address works too, with a little more delay.
 
 ## 3. Check the host
 

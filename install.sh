@@ -571,7 +571,7 @@ step_tailscale() {
   tailscale_https
 }
 
-# Browsers only decode live video on an https page. Tailscale Serve gives the dashboard one (https://<this host>.<your
+# Live video is fastest on an https page (plain http works, with a little more delay). Tailscale Serve gives the dashboard one (https://<this host>.<your
 # tailnet>.ts.net, reachable by your tailnet only). If the tailnet hasn't turned HTTPS on yet the command can wait
 # for that, so it gets half a minute and a failure is a warning, not an error.
 tailscale_https() {
@@ -586,10 +586,10 @@ tailscale_https() {
       warn "Tailscale couldn't set up the https address yet. Turn on HTTPS certificates (see below), then run: sudo tailscale serve --bg $DASH_PORT"
     fi
   else
-    info "Once Tailscale is connected, run: sudo tailscale serve --bg $DASH_PORT   (the https address live video needs)"
+    info "Once Tailscale is connected, run: sudo tailscale serve --bg $DASH_PORT   (the https address, for the fastest live video)"
   fi
   info "One time, in your Tailscale admin console (https://login.tailscale.com/admin/dns): turn on HTTPS Certificates."
-  info "Without https the dashboard still works but shows still pictures. pf-view gives full speed from a computer next to the farm."
+  info "Without https live video still works, with a little more delay. pf-view gives full speed from a computer next to the farm."
 }
 
 step_stf() {
