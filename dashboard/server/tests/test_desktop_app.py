@@ -7,6 +7,7 @@ files the bundle needs.
 import json
 import plistlib
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -136,7 +137,7 @@ def installer_function(name: str) -> str:
 
 INSTALLER_ADDRESS = "https://example.com/install-mac.sh"
 # These run the installer's shell function. The installer is for macOS, and CI runs them there and on Linux.
-needs_bash = pytest.mark.skipif(sys.platform == "win32", reason="runs a shell function with POSIX paths")
+needs_bash = pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="runs a shell function with POSIX paths")
 
 
 def run_step_desktop(tmp_path, *, mode="auto", installed=False, running=False, build_ok=True, cargo=True, dry_run=0):
