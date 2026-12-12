@@ -68,7 +68,7 @@ function PhoneTile({ phone, selected, onToggle, onLabel, tiles, stream }: { phon
             <button className="block size-full" onClick={() => navigate(`/screen/${encodeURIComponent(phone.serial)}`)} title={`Open ${phoneName(phone)}'s screen`}>
               {live ? (
                 // Live video; the still thumbnail shows until it starts, and whenever it can't (too warm, no https).
-                <StreamCanvas serial={phone.serial} profile="wall" quiet fit="cover" restartKey={phone.temp_level} poster={snap} onStats={(st) => tiles.report(phone.serial, st.fps)} />
+                <StreamCanvas serial={phone.serial} profile="wall" quiet fit="cover" restartKey={phone.temp_level} poster={snap} onStats={(st) => tiles.report(phone.serial, st)} />
               ) : (
                 <img src={snap} alt="" className="size-full object-cover" onError={() => setImgOk(false)} loading="lazy" />
               )}

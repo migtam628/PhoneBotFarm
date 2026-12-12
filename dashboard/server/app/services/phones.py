@@ -152,7 +152,7 @@ def resolve(ident: str) -> str:
 
 THUMB_PARALLEL = 3   # thumbnail captures at once; a wall of 100 phones queues instead of starting 100 captures
 _gate: tuple[asyncio.AbstractEventLoop, asyncio.Semaphore] | None = None
-_flights: dict[tuple[asyncio.AbstractEventLoop, str], asyncio.Task] = {}
+_flights: dict[tuple[asyncio.AbstractEventLoop, str, int, int], asyncio.Task] = {}
 
 
 def _thumb_gate() -> asyncio.Semaphore:
@@ -186,8 +186,8 @@ async def _queued_thumb(serial: str, width: int, quality: int) -> bytes:
 async def screenshot(serial: str, width: int = 480, quality: int = 70) -> bytes:
     if width > 320:
         return await _capture(serial, width, quality)
-    # Thumbnails: a few at a time, and requests for the same phone at the same moment share one capture.
-    key = (asyncio.get_running_loop(), serial)
+    # Thumbnails: a few at a time, and requests for the same phone at the same size at the same moment share one capture.
+    key = (asyncio.get_running_loop(), serial, width, quality)
     flight = _flights.get(key)
     if flight is None:
         flight = asyncio.ensure_future(_queued_thumb(serial, width, quality))

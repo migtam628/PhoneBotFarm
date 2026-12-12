@@ -87,6 +87,15 @@ export function snapshotEverySeconds(tiles: number): number {
   return Math.max(30, Math.ceil(tiles * 0.5));
 }
 
+/** A compatibility-engine buffer longer than this means the browser is running late. */
+export const BEHIND_BUFFER_MS = 500;
+
+/** Is this live tile falling behind? Only when the player dropped pictures because the decoder was backed up, or the
+ * compatibility buffer has grown. A low picture rate alone is not it: a phone showing a still screen sends few. */
+export function isBehind(s: { dropped: number; bufferMs: number | null }): boolean {
+  return s.dropped > 0 || (s.bufferMs ?? 0) > BEHIND_BUFFER_MS;
+}
+
 /** What the person typed for "live tiles at once": a whole number from 1 to 500, or null for Auto. */
 export function parseBudgetSetting(raw: string | null): number | null {
   if (raw == null) return null;

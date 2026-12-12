@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { StreamStats } from "../stream/player";
 import {
   chooseLive,
+  isBehind,
   parseBudgetSetting,
   snapshotEverySeconds,
   startBudget,
@@ -10,8 +12,6 @@ import {
 } from "../liveBudget";
 
 export const BUDGET_KEY = "pf-live-budget";
-/** The tile's expected frame rate on the wall (the server's wall profile is 10 fps); under 60% of it is slow. */
-const SLOW_FPS = 6;
 const LOOK_EVERY_MS = 2000;
 const FRESH_MS = 6000;
 /** Pointing at a tile for this long asks for it to be live, so sweeping across a wall does not start every tile. */
@@ -45,8 +45,8 @@ export interface LiveTiles {
   tileRef: (serial: string) => (el: Element | null) => void;
   /** Pointing at (or focusing) a tile asks for it to be live. */
   pin: (serial: string, on: boolean) => void;
-  /** A live tile's frame rate (from StreamCanvas's onStats); slow tiles make the budget shrink. */
-  report: (serial: string, fps: number) => void;
+  /** A live tile's stats (from StreamCanvas's onStats); tiles that are falling behind make the budget shrink. */
+  report: (serial: string, stats: StreamStats) => void;
   /** Changes every `snapshotSeconds`, staggered by tile, so snapshots never refresh all at once. */
   stampFor: (serial: string) => number;
   snapshotSeconds: number;
@@ -71,7 +71,7 @@ export function useLiveTiles(serials: string[], opts: { enabled: boolean; ticked
   const [state, setState] = useState<BudgetState>(startBudget);
   const [now, setNow] = useState(() => Date.now());
   const [bump, setBump] = useState(0);
-  const reports = useRef(new Map<string, { fps: number; at: number }>());
+  const reports = useRef(new Map<string, { behind: boolean; at: number }>());
   const was = useRef<Set<string>>(new Set());
   const used = useRef(new Map<string, number>());
   const observer = useRef<IntersectionObserver | null>(null);
@@ -144,8 +144,8 @@ export function useLiveTiles(serials: string[], opts: { enabled: boolean; ticked
     }
   }, []);
 
-  const report = useCallback((serial: string, fps: number) => {
-    reports.current.set(serial, { fps, at: Date.now() });
+  const report = useCallback((serial: string, stats: StreamStats) => {
+    reports.current.set(serial, { behind: isBehind(stats), at: Date.now() });
   }, []);
 
   const budget = setting ?? state.budget;
@@ -177,7 +177,7 @@ export function useLiveTiles(serials: string[], opts: { enabled: boolean; ticked
         const r = reports.current.get(serial);
         if (!r || t - r.at > FRESH_MS) continue;
         n++;
-        if (r.fps < SLOW_FPS) slow++;
+        if (r.behind) slow++;
       }
       setState((s) => {
         const next = stepBudget(s, { live: n, slow }, list.length, t);

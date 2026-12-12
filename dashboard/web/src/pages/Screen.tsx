@@ -323,7 +323,7 @@ function StripTile({ phone, ticked, onTick, skip, tiles, enabled }: { phone: Pho
       >
         <div className="relative aspect-[9/19.5] overflow-hidden rounded-lg bg-[#26354b]">
           <button className="block size-full" onClick={() => navigate(`/screen/${encodeURIComponent(phone.serial)}`)} title={`Open ${phoneName(phone)}'s screen`}>
-            {live ? <StreamCanvas serial={phone.serial} profile="wall" quiet fit="cover" restartKey={phone.temp_level} poster={thumb} onStats={(st) => tiles.report(phone.serial, st.fps)} /> : <img src={thumb} alt="" loading="lazy" className="size-full object-cover" />}
+            {live ? <StreamCanvas serial={phone.serial} profile="wall" quiet fit="cover" restartKey={phone.temp_level} poster={thumb} onStats={(st) => tiles.report(phone.serial, st)} /> : <img src={thumb} alt="" loading="lazy" className="size-full object-cover" />}
           </button>
           {skip && <span className="absolute inset-x-0 bottom-0 bg-hot/90 px-1 py-0.5 text-center text-[0.7rem] leading-tight font-semibold text-white">{skipReasonText(skip)}</span>}
         </div>

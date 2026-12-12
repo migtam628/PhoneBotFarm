@@ -36,7 +36,7 @@ const host = {
 } as HostInfo;
 
 const base: DiagnosticsInput = {
-  stats: { fps: 24, rttMs: 31, engine: "mse", bufferMs: 126 },
+  stats: { fps: 24, dropped: 0, rttMs: 31, engine: "mse", bufferMs: 126 },
   fallback: "",
   browser: { userAgent: "Mozilla/5.0 (Macintosh) Chrome/131", secure: false, webcodecs: false, mse: true },
   phone,
@@ -66,7 +66,7 @@ test("the report never carries a serial, a name, an address or a host name", () 
 test("a secure page and the fast engine read plainly", () => {
   const text = diagnosticsText({
     ...base,
-    stats: { fps: 60, rttMs: null, engine: "webcodecs", bufferMs: null },
+    stats: { fps: 60, dropped: 0, rttMs: null, engine: "webcodecs", bufferMs: null },
     browser: { ...base.browser, secure: true, webcodecs: true },
   });
   assert.match(text, /^Video: fast video$/m);
@@ -98,7 +98,7 @@ test("a phone with no temperature or battery reading leaves those out", () => {
 test("a phone whose live video keeps failing to start says so instead of showing a speed", () => {
   const text = diagnosticsText({
     ...base,
-    stats: { fps: 0, rttMs: 1, engine: "webcodecs", bufferMs: null },
+    stats: { fps: 0, dropped: 0, rttMs: 1, engine: "webcodecs", bufferMs: null },
     problem: "The phone's scrcpy server didn't start: Aborted. Phone log: F/libc: Fatal signal 6 (SIGABRT)",
   });
   assert.match(text, /^Video: not running - The phone's scrcpy server didn't start: Aborted\. Phone log: F\/libc: Fatal signal 6 \(SIGABRT\)$/m);

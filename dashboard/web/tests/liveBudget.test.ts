@@ -8,6 +8,7 @@ import {
   GROW_AFTER_MS,
   SHRINK_AFTER_MS,
   chooseLive,
+  isBehind,
   parseBudgetSetting,
   snapshotEverySeconds,
   startBudget,
@@ -130,4 +131,12 @@ test("the stored setting is a number from 1 to 500, or Auto", () => {
   assert.equal(parseBudgetSetting(" 12 "), 12);
   assert.equal(parseBudgetSetting("1000"), 500);
   assert.equal(parseBudgetSetting("7.9"), 7);
+});
+
+test("a tile is behind when the player dropped pictures or the compatibility buffer is long, not when the phone is quiet", () => {
+  const quiet = { fps: 2, dropped: 0, bufferMs: null };
+  assert.equal(isBehind(quiet), false, "two pictures a second from a static screen is healthy");
+  assert.equal(isBehind({ fps: 10, dropped: 1, bufferMs: null }), true);
+  assert.equal(isBehind({ fps: 10, dropped: 0, bufferMs: 150 }), false);
+  assert.equal(isBehind({ fps: 10, dropped: 0, bufferMs: 900 }), true);
 });

@@ -454,6 +454,24 @@ def test_two_requests_for_one_phone_share_a_capture(lab, monkeypatch):
     assert calls == ["S001", "S001"]
 
 
+def test_requests_for_different_sizes_do_not_share_a_capture(lab, monkeypatch):
+    import asyncio
+    from app.services import adb, phones as phones_svc
+    png = _png()
+
+    async def slow(serial):
+        await asyncio.sleep(0.05)
+        return png
+
+    monkeypatch.setattr(adb, "screencap", slow)
+
+    async def body():
+        small, big = await asyncio.gather(phones_svc.screenshot("S001", width=240, quality=60), phones_svc.screenshot("S001", width=320, quality=90))
+        return Image.open(io.BytesIO(small)).width, Image.open(io.BytesIO(big)).width
+    got = asyncio.run(body())
+    assert got == (240, min(320, Image.open(io.BytesIO(png)).width)), f"widths were {got}"
+
+
 def test_a_failed_thumbnail_reaches_every_waiter_and_the_next_try_is_fresh(lab, monkeypatch):
     import asyncio
     from app.services import adb, phones as phones_svc
