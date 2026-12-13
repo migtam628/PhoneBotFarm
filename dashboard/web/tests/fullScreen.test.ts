@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fullScreenPhoneWidth, isFullScreenLayout, matchShortcut, toolsOpenByDefault, type FullScreenEnv } from "../src/fullScreen.ts";
+import { cockpitPhoneWidth, isFullScreenLayout, matchShortcut, toolsOpenByDefault, type FullScreenEnv } from "../src/fullScreen.ts";
 
 const window1080: FullScreenEnv = {
   fullscreenElement: false,
@@ -69,20 +69,20 @@ test("nothing else matches: not without Ctrl or Alt, not with Meta or AltGraph, 
   assert.equal(matchShortcut({ ...keys, code: "" }), null);
 });
 
-test("the phone's box in full screen gets an explicit width, never one a browser has to work out from the height", () => {
-  // height left under the controls = 100dvh - 11rem; the box adds the bezel (2 x 0.625rem padding + 2 x 4px border)
-  assert.equal(fullScreenPhoneWidth({ w: 1080, h: 2340 }), "min(calc((100dvh - 11rem) * 0.4615 + 1.25rem + 8px), 100%)");
-  assert.equal(fullScreenPhoneWidth({ w: 2340, h: 1080 }), "min(calc((100dvh - 11rem) * 2.1667 + 1.25rem + 8px), 100%)");
+test("the phone's box in the full-screen Focus gets an explicit width, never one a browser has to work out from the height", () => {
+  // the height left under the bar and the page's padding, times the phone's shape, plus the bezel round the picture
+  assert.equal(cockpitPhoneWidth({ w: 1080, h: 2340 }), "min(calc((100dvh - 5.75rem - 8px) * 0.4615 + 1.25rem + 8px), 55vw)");
+  assert.equal(cockpitPhoneWidth({ w: 2340, h: 1080 }), "min(calc((100dvh - 5.75rem - 8px) * 2.1667 + 1.25rem + 8px), 55vw)");
 });
 
 test("without a known shape, or with a nonsense one, the box uses an ordinary phone's shape", () => {
-  const ordinary = "min(calc((100dvh - 11rem) * 0.4615 + 1.25rem + 8px), 100%)";
-  assert.equal(fullScreenPhoneWidth(null), ordinary);
-  assert.equal(fullScreenPhoneWidth({ w: 0, h: 2340 }), ordinary);
-  assert.equal(fullScreenPhoneWidth({ w: 1080, h: 0 }), ordinary);
-  assert.equal(fullScreenPhoneWidth({ w: Number.NaN, h: 2340 }), ordinary);
+  const ordinary = cockpitPhoneWidth({ w: 9, h: 19.5 });
+  assert.equal(cockpitPhoneWidth(null), ordinary);
+  assert.equal(cockpitPhoneWidth({ w: 0, h: 2340 }), ordinary);
+  assert.equal(cockpitPhoneWidth({ w: 1080, h: 0 }), ordinary);
+  assert.equal(cockpitPhoneWidth({ w: Number.NaN, h: 2340 }), ordinary);
 });
 
-test("the width is always capped at the space the box is in", () => {
-  for (const shape of [null, { w: 1080, h: 2340 }, { w: 2340, h: 1080 }, { w: 1, h: 1 }]) assert.match(fullScreenPhoneWidth(shape), /, 100%\)$/);
+test("the width never takes more than 55% of the window, so a phone turned sideways leaves room for the others", () => {
+  for (const shape of [null, { w: 1080, h: 2340 }, { w: 2340, h: 1080 }, { w: 1, h: 1 }]) assert.match(cockpitPhoneWidth(shape), /, 55vw\)$/);
 });

@@ -559,11 +559,12 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
                     c.close()
             check("narrow windows: tools start hidden at 900 px, and below 768 px there is no full-screen layout", narrow_windows_keep_the_phone_usable)
 
-            def full_screen_phone_keeps_its_shape_and_the_space_it_has():
-                # The box around the phone's picture gets an explicit width in the full-screen layout: a browser that does not
-                # work a width out from the height alone (Safari) squeezed it to a thin bar. Chrome would not show that, so this
-                # checks what Chrome can: the box keeps the phone's shape when the space beside it is tight, and fills the height when it is not.
-                def measure(width: int, height: int):
+            def full_screen_cockpit_lays_out_the_window():
+                # The cockpit: the bar is a row of its own above the phone, the phone fills the height under it, the rail and the other
+                # phones take the width that is left, and nothing overlaps or makes the page scroll. The box around the phone's
+                # picture gets an explicit width (a browser that does not work a width out from the height alone, Safari, squeezed
+                # it to a thin bar); Chrome would not show that, so this checks what Chrome can: the shape and the fit.
+                def look(width: int, height: int):
                     c = browser.new_context(viewport={"width": width, "height": height}, screen={"width": width, "height": height})
                     try:
                         pg = c.new_page()
@@ -571,32 +572,143 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
                         pg.locator('input[type="password"]').fill(PASSWORD)
                         pg.get_by_role("button", name="Sign in").click()
                         pg.goto(f"{base}/screen/{P1}")
-                        pg.get_by_role("toolbar", name="Screen controls").wait_for(timeout=15000)
+                        bar = pg.get_by_role("toolbar", name="Screen controls")
+                        bar.wait_for(timeout=15000)
                         canvas = pg.locator(FOCUS)
                         canvas.wait_for(timeout=15000)
                         until(lambda: any(n >= 8 for n in painted(pg, FOCUS)), "the focus canvas to paint", 15)
-                        if not pg.get_by_text("Control all phones").is_visible():
-                            pg.mouse.move(400, 400)
-                            pg.mouse.move(410, 410)
-                            pg.get_by_role("button", name="Show tools").click()
-                            until(lambda: pg.get_by_text("Control all phones").is_visible(), "the tools panel to open", 3, 0.1)
+                        until(lambda: pg.locator('[data-testid="cockpit-wall"] [data-live-serial]').count() == 3, "a tile for each of the 3 other phones", 15, 0.2)
                         until(lambda: canvas.bounding_box() is not None and canvas.bounding_box()["width"] > 1, "the picture box to have a width", 5, 0.1)
-                        box = canvas.bounding_box()
-                        # the phone's real shape is what the page itself set on the box
-                        a, b = pg.evaluate("(sel) => document.querySelector(sel).closest('[style*=\"aspect-ratio\"]').style.aspectRatio", FOCUS).split("/")
-                        return box, float(a) / float(b), width, height
-                    finally:
+                        until(lambda: pg.locator('[data-testid="cockpit-wall"] [data-live-serial] canvas').count() == 3, "the 3 other phones to be live", 15, 0.2)
+                        return pg, bar, canvas
+                    except Exception:
                         c.close()
-                box, want, w, h = measure(900, 1400)            # tools open beside a tall phone: the stage is narrower than the phone is tall
-                got = box["width"] / box["height"]
-                assert abs(got - want) / want < 0.02, f"the phone's box is {box['width']:.0f} x {box['height']:.0f} px (shape {got:.3f}), the phone's shape is {want:.3f}"
-                assert box["width"] > 150, f"the phone is only {box['width']:.0f} px wide"
-                box, want, w, h = measure(1400, 900)            # room to spare: the phone fills the height that is left under the controls
-                got = box["width"] / box["height"]
-                assert abs(got - want) / want < 0.02, f"the phone's box is {box['width']:.0f} x {box['height']:.0f} px (shape {got:.3f}), the phone's shape is {want:.3f}"
-                assert abs(box["height"] - (h - 176)) <= 3, f"the phone is {box['height']:.0f} px tall in a {h} px window, expected {h - 176}"
-                return f"{box['width']:.0f} x {box['height']:.0f} px in 1400 x 900"
-            check("full screen: the phone's box keeps the phone's shape when space is tight and fills the height when it is not", full_screen_phone_keeps_its_shape_and_the_space_it_has)
+                        raise
+                def geometry(pg, bar, canvas):
+                    return pg.evaluate("""([bar, pic]) => {
+                        const r = (e) => { if (!e) return null; const b = e.getBoundingClientRect(); return {l: b.left, t: b.top, r: b.right, b: b.bottom, w: b.width, h: b.height}; };
+                        const q = (s) => document.querySelector(s);
+                        const aspect = q(pic).closest('[style*="aspect-ratio"]').style.aspectRatio.split('/').map(Number);
+                        return {bar: r(q(bar)), pic: r(q(pic)), ratio: aspect[0] / aspect[1], rail: r(q('aside[aria-label="Phone controls"]')),
+                                wall: r(q('[data-testid="cockpit-wall"]')),
+                                tiles: [...document.querySelectorAll('[data-testid="cockpit-wall"] [data-live-serial]')].map(r),
+                                pageW: document.documentElement.scrollWidth, pageH: document.documentElement.scrollHeight, w: innerWidth, h: innerHeight};
+                    }""", ['[role="toolbar"]', FOCUS])
+                pg, bar, canvas = look(1400, 900)                         # room for the phone, the rail and the others
+                try:
+                    g = geometry(pg, bar, canvas)
+                    assert g["bar"]["b"] <= g["pic"]["t"], f"the bar ends at {g['bar']['b']:.0f} px but the phone's picture starts at {g['pic']['t']:.0f}: the bar covers the phone"
+                    assert g["pic"]["b"] <= g["h"], f"the phone runs off the bottom: {g['pic']['b']:.0f} px in a {g['h']} px window"
+                    got = g["pic"]["w"] / g["pic"]["h"]
+                    assert abs(got - g["ratio"]) / g["ratio"] < 0.02, f"the picture is {g['pic']['w']:.0f} x {g['pic']['h']:.0f} px (shape {got:.3f}), the phone's shape is {g['ratio']:.3f}"
+                    assert abs(g["pic"]["h"] - (g["h"] - 100)) <= 3, f"the picture is {g['pic']['h']:.0f} px tall in a {g['h']} px window, expected {g['h'] - 100}"
+                    assert g["pageW"] <= g["w"] and g["pageH"] <= g["h"] + 1, f"the page scrolls: {g['pageW']} x {g['pageH']} in {g['w']} x {g['h']}"
+                    assert g["rail"] and 240 <= g["rail"]["w"] <= 250 and g["rail"]["l"] >= g["pic"]["r"], f"the rail is {g['rail']}"
+                    assert len(g["tiles"]) == 3
+                    for t in g["tiles"]:
+                        assert t["l"] >= g["rail"]["r"] - 1 and t["r"] <= g["w"] and t["b"] <= g["h"] and t["t"] >= g["bar"]["b"], f"a tile is out of its place: {t}"
+                        assert t["w"] >= 150, f"a tile is only {t['w']:.0f} px wide"
+                    big = g["pic"]["w"]
+                    # the bar is not an overlay: it stays after 4 s without the pointer moving
+                    pg.mouse.move(700, 500)
+                    time.sleep(4.2)
+                    assert bar.get_attribute("data-shown") == "true" and bar.bounding_box()["y"] >= 0, "the bar went away"
+                finally:
+                    pg.context.close()
+                pg, bar, canvas = look(900, 1400)                         # a tall, narrow window: the phone is held to 55% of the width, tools start hidden
+                try:
+                    g = geometry(pg, bar, canvas)
+                    got = g["pic"]["w"] / g["pic"]["h"]
+                    assert abs(got - g["ratio"]) / g["ratio"] < 0.02, f"the picture is {g['pic']['w']:.0f} x {g['pic']['h']:.0f} px (shape {got:.3f}), the phone's shape is {g['ratio']:.3f}"
+                    assert g["pic"]["w"] > 250 and g["pic"]["w"] <= 0.55 * g["w"], f"the picture is {g['pic']['w']:.0f} px wide in a {g['w']} px window"
+                    assert g["rail"] is None, "the tools rail should start hidden in a 900 px window"
+                    assert all(t["l"] >= g["pic"]["r"] for t in g["tiles"]), "a tile overlaps the phone"
+                finally:
+                    pg.context.close()
+                return f"{big:.0f} px wide picture and 3 live tiles in 1400 x 900"
+            check("full screen: the bar sits above the phone, the phone fills the height, the rail and the live tiles fit beside it", full_screen_cockpit_lays_out_the_window)
+
+            def enter_full_screen(pg):
+                pg.get_by_role("group", name="Screen view").wait_for(timeout=15000)      # the page is up and listening for keys
+                for _ in range(5):              # a very busy page can register its key listener a moment after it first paints
+                    pg.keyboard.press("Control+Alt+KeyF")
+                    try:
+                        until(lambda: not pg.get_by_role("navigation", name="Main").first.is_visible(), "the full-screen layout", 1.5, 0.1)
+                        return
+                    except AssertionError:
+                        continue
+                until(lambda: not pg.get_by_role("navigation", name="Main").first.is_visible(), "the full-screen layout", 3, 0.1)
+
+            def tile_order(pg):
+                return pg.get_by_test_id("cockpit-wall").evaluate("el => [...el.querySelectorAll('[data-live-serial]')].map(e => e.dataset.liveSerial)")
+
+            def cockpit_tile_opens_that_phone_and_the_one_left_takes_its_place():
+                page.goto(f"{base}/screen/{P1}")
+                enter_full_screen(page)
+                until(lambda: tile_order(page) == [P2, P3, P4], "the other three phones in list order", 15, 0.2)
+                until(lambda: any(n >= 8 for n in painted(page, FOCUS)), "the focus canvas to paint", 15)
+                page.get_by_role("button", name="Open PF-03's screen").click()
+                page.wait_for_url(f"**/screen/{P3}", timeout=10000)
+                until(lambda: tile_order(page) == [P2, P1, P4], "PF-01 to take the slot PF-03 had", 10, 0.2)
+                until(lambda: any(n >= 8 for n in painted(page, FOCUS)), "the focus canvas to paint PF-03", 15)
+                page.get_by_role("button", name="Open PF-01's screen").click()
+                page.wait_for_url(f"**/screen/{P1}", timeout=10000)
+                until(lambda: tile_order(page) == [P2, P3, P4], "everything back where it was", 10, 0.2)
+                page.keyboard.press("Control+Alt+KeyF")
+                until(lambda: sidebar().is_visible(), "Ctrl+Alt+F to turn full screen off", 5, 0.1)
+            check("full screen: clicking a tile opens that phone and the phone that was open takes its slot, so no other tile moves", cockpit_tile_opens_that_phone_and_the_one_left_takes_its_place)
+
+            def cockpit_rail_controls_the_phone_and_all_the_ticked_ones():
+                page.goto(f"{base}/screen/{P1}")
+                enter_full_screen(page)
+                rail = page.get_by_role("complementary", name="Phone controls")
+                rail.wait_for(timeout=10000)
+                until(lambda: any(n >= 8 for n in painted(page, FOCUS)), "the focus canvas to paint", 15)
+                assert switch_state(page) == "false", "sync should be off when the page opens"
+                wall = page.get_by_test_id("cockpit-wall")
+                ring = lambda serial: "border-cobalt" in wall.locator(f'[data-live-serial="{serial}"]').get_attribute("class")
+                assert not ring(P2), "a tile has the ticked ring while nothing is being repeated"
+                try:
+                    def says(want: str, timeout: float = 20):
+                        line = rail.get_by_role("status")
+                        try:
+                            until(lambda: line.count() == 1 and line.inner_text().strip() == want, f"the rail to say {want!r}", timeout, 0.2)
+                        except AssertionError:
+                            raise AssertionError(f"expected the rail to say {want!r}, it says {line.all_inner_texts()!r}") from None
+                    rail.get_by_role("button", name="Tick none").click()
+                    page.get_by_role("switch").click()
+                    says("Controlling 1 phone")
+                    assert not ring(P2), "an unticked tile has the ring"
+                    before = {s: len(ctl(s)) for s in PHONES.values()}
+                    tap(page)
+                    until(lambda: len(ctl(P1)) >= before[P1] + 2, "the tap on the open phone", 10)
+                    time.sleep(1.0)
+                    assert all(len(ctl(s)) == before[s] for s in (P2, P3, P4)), "a tap reached a phone that is not ticked"
+                    # PF-03 is still turned sideways from the rotated-phone check above, so it is skipped: 3 phones, not 4
+                    rail.get_by_role("button", name="Tick all").click()
+                    says("Controlling 3 phones, 1 skipped")
+                    assert ring(P2) and ring(P3) and ring(P4), "ticked tiles do not show the ring while phones are controlled together"
+                    until(lambda: "rotated" in wall.locator(f'[data-live-serial="{P3}"]').inner_text(), "the sideways phone's tile to say rotated", 5, 0.2)
+                    before = {s: len(ctl(s)) for s in PHONES.values()}
+                    tap(page)
+                    until(lambda: all(len(ctl(s)) >= before[s] + 2 for s in (P1, P2, P4)), "the tap on the three phones that are in sync", 10)
+                    time.sleep(1.0)
+                    assert len(ctl(P3)) == before[P3], "the sideways phone received a tap"
+                    # the buttons on the rail
+                    before = len(ctl(P1))
+                    rail.get_by_role("button", name="Home").click()
+                    until(lambda: [(m["action"], m["code"]) for m in ctl(P1)[before:] if m["type"] == "key"] == [(0, 3), (1, 3)], "Home down and up (keycode 3)", 8)
+                    before = len(ctl(P1))
+                    rail.get_by_label("Text to send to the phone").fill("hello")
+                    rail.get_by_role("button", name="Send").click()
+                    until(lambda: any(m["type"] == "text" and m["text"] == "hello" for m in ctl(P1)[before:]), "the typed text to reach the phone", 8)
+                finally:
+                    if switch_state(page) == "true":
+                        page.get_by_role("switch").click()
+                    rail.get_by_role("button", name="Tick all").click()
+                    page.keyboard.press("Control+Alt+KeyF")
+                    until(lambda: sidebar().is_visible(), "Ctrl+Alt+F to turn full screen off", 5, 0.1)
+            check("full screen: the rail's switch repeats taps on the ticked phones only, Tick all and Tick none work, and its buttons reach the phone", cockpit_rail_controls_the_phone_and_all_the_ticked_ones)
 
             def shortcuts_switch_views():
                 page.goto(base + "/screen")
@@ -612,11 +724,9 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
                 until(lambda: page.url.rsplit("/", 1)[-1] == first, "previous phone", 8, 0.1)
                 page.keyboard.press("Control+Alt+KeyF")
                 until(lambda: not sidebar().is_visible(), "Ctrl+Alt+F to turn full screen on", 5, 0.1)
-                assert page.get_by_role("navigation", name="Choose a phone").is_visible(), "no filmstrip in the full-screen Focus"
+                assert page.get_by_test_id("cockpit-wall").is_visible(), "no other phones beside the phone in the full-screen Focus"
                 tools = page.get_by_text("Control all phones")
                 assert tools.is_visible(), "the tools panel should start open"
-                page.mouse.move(700, 600)
-                page.mouse.move(710, 610)                                 # wakes the bar so its buttons can be clicked
                 page.get_by_role("button", name="Hide tools").click()
                 until(lambda: not tools.is_visible(), "the tools panel to hide", 3, 0.1)
                 page.get_by_role("button", name="Show tools").click()
@@ -734,24 +844,25 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
                     assert fits, "the 40-phone wall needs scrolling at 1400 x 1100; it should fit"
                     until(lambda: page.locator("canvas").count() >= 6, "wall tiles to go live", 20, 0.5)
                     assert page.locator("canvas").count() <= 24, "more than 24 live tiles on the wall at first"
-                    # Full-screen Focus on a phone far down the list: the filmstrip scrolls to it
+                    # Full-screen Focus on a phone far down the list: the other 39 are beside it, live up to the budget
                     page.goto(f"{base}/screen/{extra[29]}")
-                    page.get_by_role("group", name="Screen view").wait_for(timeout=15000)      # the page is up and listening for keys
-                    for _ in range(5):          # a very busy page can register its key listener a moment after it first paints
-                        page.keyboard.press("Control+Alt+KeyF")
-                        try:
-                            until(lambda: not page.get_by_role("navigation", name="Main").first.is_visible(), "the full-screen layout", 1.5, 0.1)
-                            break
-                        except AssertionError:
-                            continue
-                    until(lambda: not page.get_by_role("navigation", name="Main").first.is_visible(), "the full-screen layout", 3, 0.1)
-                    strip = page.get_by_role("navigation", name="Choose a phone")           # the filmstrip, not the row of the normal layout
-                    until(lambda: strip.get_by_role("button").count() == 40, "the filmstrip to list 40 phones", 20, 0.3)
-                    here = strip.locator('[aria-current="true"]')
-                    until(lambda: here.evaluate("""(b) => { const n = b.closest('nav').getBoundingClientRect(), r = b.getBoundingClientRect();
-                                                          return r.top >= Math.max(0, n.top) - 1 && r.bottom <= Math.min(window.innerHeight, n.bottom) + 1; }"""),
-                          "the filmstrip to scroll to the phone that is open", 5, 0.2)
-                    return f"{live} live, {snaps} snapshots, {wall} server sessions of 40 phones; the hovered one went live; the filmstrip follows the open phone"
+                    enter_full_screen(page)
+                    others = page.locator('[data-testid="cockpit-wall"] [data-live-serial]')
+                    until(lambda: others.count() == 39, "39 tiles beside the open phone", 20, 0.3)
+                    until(lambda: page.locator('[data-testid="cockpit-wall"] canvas').count() >= 6, "some of the tiles to go live", 20, 0.5)
+                    time.sleep(2)
+                    on_wall = page.locator('[data-testid="cockpit-wall"] canvas').count()
+                    assert on_wall <= 24, f"{on_wall} tiles are live beside the open phone; the budget starts at 24"
+                    until(lambda: any(n >= 8 for n in painted(page, FOCUS)), "the focus canvas to paint", 15)
+                    cold39 = page.evaluate("() => [...document.querySelectorAll('[data-testid=\"cockpit-wall\"] [data-live-serial]')].filter(e => !e.querySelector('canvas')).map(e => e.dataset.liveSerial)")
+                    assert cold39, "every tile beside the open phone is live"
+                    wall_tile = page.locator(f'[data-testid="cockpit-wall"] [data-live-serial="{cold39[0]}"]')
+                    wall_tile.scroll_into_view_if_needed()
+                    wall_tile.hover()
+                    until(lambda: wall_tile.locator("canvas").count() == 1, "the hovered tile beside the open phone to go live", 8, 0.2)
+                    page.keyboard.press("Control+Alt+KeyF")
+                    until(lambda: sidebar().is_visible(), "Ctrl+Alt+F to turn full screen off", 5, 0.1)
+                    return f"{live} live, {snaps} snapshots, {wall} server sessions of 40 phones; {on_wall} live beside the open phone in full screen; the hovered one went live"
                 finally:
                     devices.write_text(original)
             check("40 phones: no limit on tiles, at most 24 live at first, pointing at a tile makes it live", many_phones_share_a_live_budget)

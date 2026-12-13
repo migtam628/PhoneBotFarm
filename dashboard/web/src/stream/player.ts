@@ -35,6 +35,12 @@ export interface StreamStats {
   bufferMs: number | null;
 }
 
+/** The frame rate in words: a screen that is not changing sends no frames, which is not the same as a stream that is down. */
+export function describeFrames(fps: number): string {
+  if (fps <= 0) return "no new frames";
+  return `${fps} frame${fps === 1 ? "" : "s"} a second`;
+}
+
 /** The engine in words a person can use when they say how the picture feels. */
 export function describeVideo(engine: Engine, bufferMs: number | null): string {
   if (engine === "webcodecs") return "fast video";
