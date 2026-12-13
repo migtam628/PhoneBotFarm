@@ -25,22 +25,25 @@ export function toolsOpenByDefault(innerWidth: number): boolean {
   return innerWidth >= 1100;
 }
 
-/** Height the full-screen Focus keeps for what is not the phone: the controls bar, and the buttons, the figures line and
- * Copy diagnostics under the picture. */
-const RESERVED_HEIGHT = "11rem";
-/** The bezel around the picture: 2 x 0.625rem of padding and 2 x 4px of border (the markup in Screen.tsx). */
+/** Height the full-screen Focus keeps for what is not the phone's picture: the page's padding (0.5rem each side), the
+ * controls bar (3rem) and the gap under it (0.5rem), and the bezel round the picture (1.25rem + 8px, see BEZEL). */
+const RESERVED_HEIGHT = "5.75rem - 8px";
+/** The bezel round the picture: 2 x 0.625rem of padding and 2 x 4px of border (the markup in Screen.tsx). */
 const BEZEL = "1.25rem + 8px";
 /** The shape of an ordinary phone, used until the stream says what the real one is. */
 const ORDINARY_SHAPE = 9 / 19.5;
+/** The most of the window the main phone takes: a phone turned sideways would otherwise fill all of it. */
+const MAX_SHARE = "55vw";
 
-/** The width of the bezel round the phone's picture in the full-screen Focus: as wide as the height left under the controls
- * asks for at the phone's shape, but never wider than the space it is in. The width is spelled out because a browser that
- * works a box's width out from its height alone (Safari does not) squeezes a box with only a height and a shape to nothing.
- * The picture inside takes this width and gets its height from the shape, so it keeps its shape in tight space too. */
-export function fullScreenPhoneWidth(shape: { w: number; h: number } | null): string {
+/** The width of the bezel round the phone's picture in the full-screen Focus: as wide as the height left under the bar
+ * asks for at the phone's shape, but never more than 55% of the window. The width is spelled out because a browser that
+ * works a box's width out from its height alone (Safari does not) squeezes a box with only a height and a shape to nothing,
+ * and it is in units of the window, not a percentage of its parent, so it does not depend on the parent's own width. The
+ * picture inside takes this width and gets its height from the shape, so it keeps its shape in tight space too. */
+export function cockpitPhoneWidth(shape: { w: number; h: number } | null): string {
   const known = shape !== null && Number.isFinite(shape.w) && Number.isFinite(shape.h) && shape.w > 0 && shape.h > 0;
   const ratio = known ? shape.w / shape.h : ORDINARY_SHAPE;
-  return `min(calc((100dvh - ${RESERVED_HEIGHT}) * ${Number(ratio.toFixed(4))} + ${BEZEL}), 100%)`;
+  return `min(calc((100dvh - ${RESERVED_HEIGHT}) * ${Number(ratio.toFixed(4))} + ${BEZEL}), ${MAX_SHARE})`;
 }
 
 export function isFullScreenLayout(e: FullScreenEnv): boolean {

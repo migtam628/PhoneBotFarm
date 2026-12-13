@@ -1,18 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, phoneName, usePoll, type Phone, type PhonesData } from "../api";
 import { navigate } from "../App";
 import DiagnosticsButton from "../components/DiagnosticsButton";
 import { useLiveTiles, type LiveTiles } from "../components/useLiveTiles";
 import StreamCanvas, { useTabVisible, type StreamHandle } from "../components/StreamCanvas";
-import { asSentence, describeVideo, RECONNECTING, type PlayerState, type StreamStats } from "../stream/player";
+import { asSentence, browserEnv, describeVideo, RECONNECTING, streamSupport, type PlayerState, type StreamStats } from "../stream/player";
 import { keyMsg, pasteMsg, syncMsg, textMsg, wakeMsg, type SkipReason, type StreamEvent } from "../stream/protocol";
 import { skipReasonText, syncSummary } from "../stream/sync";
-import { readUnticked, saveUnticked } from "../syncTicks";
+import { readUnticked, saveUnticked, tickAllOf, tickNoneOf } from "../syncTicks";
+import { canStream } from "../streamable";
+import { othersIn, reconcileSlots, type Slots } from "../slotOrder";
+import CockpitRail from "../components/CockpitRail";
+import CockpitWall from "../components/CockpitWall";
 import ViewSwitch from "../components/ViewSwitch";
 import { neighbor, writeLast, writeView } from "../screenView";
 import ScreenBar from "../components/ScreenBar";
 import { useFullScreenState } from "../components/useFullScreen";
-import { fullScreenPhoneWidth, toolsOpenByDefault } from "../fullScreen";
+import { cockpitPhoneWidth, toolsOpenByDefault } from "../fullScreen";
 import { useScreenShortcuts } from "../components/useScreenShortcuts";
 import {
   Battery,
@@ -366,7 +370,7 @@ function Filmstrip({ phones, serial }: { phones: Phone[]; serial: string }) {
   );
 }
 
-function FocusView({ serial, phones, current, toolsOpen }: { serial: string; phones: Phone[]; current: Phone; toolsOpen: boolean }) {
+function FocusView({ serial, phones, current, toolsOpen, slots }: { serial: string; phones: Phone[]; current: Phone; toolsOpen: boolean; slots: Slots }) {
   const fs = useFullScreenState();
   const player = useRef<StreamHandle | null>(null);
   const everLive = useRef(false);
@@ -385,7 +389,15 @@ function FocusView({ serial, phones, current, toolsOpen }: { serial: string; pho
   const ticked = others.filter((p) => !unticked.has(p.serial)).map((p) => p.serial);
   const otherSerials = others.map((p) => p.serial);
   const tickedSet = new Set(ticked);
-  const tiles = useLiveTiles(otherSerials, { enabled: syncOn && visible, ticked: tickedSet });
+  // Full screen: every other phone is on show beside this one, in the slots the page keeps for them, and live; the
+  // normal layout shows them (as small tiles) only while "Control all phones" is on.
+  const support = useMemo(() => streamSupport(browserEnv()), []);
+  const byName = new Map(phones.map((p) => [p.serial, p]));
+  const shown = fs.on ? othersIn(slots, phones.map((p) => p.serial)).flatMap((s) => byName.get(s) ?? []) : [];
+  const tiles = useLiveTiles(fs.on ? shown.filter(canStream).map((p) => p.serial) : otherSerials, {
+    enabled: fs.on ? support.ok && visible : syncOn && visible,
+    ticked: tickedSet,
+  });
   const wanted = useRef<string[]>([]);
   wanted.current = syncOn ? ticked : [];
   const told = useRef(false); // has the server been given a list this connection
@@ -425,6 +437,13 @@ function FocusView({ serial, phones, current, toolsOpen }: { serial: string; pho
     player.current?.send(keyMsg("down", code));
     player.current?.send(keyMsg("up", code));
   };
+  const skippedBy = new Map((report?.skipped ?? []).map((k) => [k.serial, k.reason]));
+  const changeTicks = (next: (cur: Set<string>) => Set<string>) =>
+    setUnticked((cur) => {
+      const n = next(cur);
+      saveUnticked(n);
+      return n;
+    });
 
   if (fallback) {
     const shots = (
@@ -446,7 +465,7 @@ function FocusView({ serial, phones, current, toolsOpen }: { serial: string; pho
       </div>
     );
     return fs.on ? (
-      <div className="flex h-[calc(100dvh-1rem)] gap-3">
+      <div className="flex h-[calc(100dvh-4.5rem)] gap-3">
         <Filmstrip phones={phones} serial={serial} />
         {shots}
       </div>
@@ -456,27 +475,64 @@ function FocusView({ serial, phones, current, toolsOpen }: { serial: string; pho
   }
 
   const landscape = shape ? shape.w > shape.h : false;
-  const skippedBy = new Map((report?.skipped ?? []).map((k) => [k.serial, k.reason]));
+  const picture = (
+    <StreamCanvas
+      serial={serial}
+      profile="focus"
+      interactive
+      restartKey={current.temp_level}
+      playerRef={player}
+      onEvent={onEvent}
+      onState={onState}
+      onStats={setStats}
+      onShape={(w, h) => setShape((s) => (s && s.w === w && s.h === h ? s : { w, h }))}
+    />
+  );
+  // Full screen: the cockpit. The phone at the height the window gives it, the controls in a narrow rail, and every other
+  // phone live in the room that is left. Nothing is laid over the phone: the bar above is a row of its own.
+  if (fs.on)
+    return (
+      <div className="flex h-[calc(100dvh-4.5rem)] gap-3">
+        <div className="flex shrink-0 items-center" style={{ width: cockpitPhoneWidth(shape) }}>
+          <div className="w-full rounded-[2rem] border-[4px] border-ink bg-ink p-2.5 shadow-xl">
+            <div className="relative overflow-hidden rounded-[1.4rem] bg-[#26354b]" style={{ aspectRatio: shape ? `${shape.w} / ${shape.h}` : "9 / 19.5" }}>
+              {picture}
+            </div>
+          </div>
+        </div>
+        {toolsOpen && (
+          <CockpitRail
+            current={current}
+            ticked={others.filter((p) => !unticked.has(p.serial))}
+            syncOn={syncOn}
+            syncLine={report ? syncSummary(ticked.length, report.skipped.length) : null}
+            onSync={() => {
+              setReport(null);
+              setSyncOn((v) => !v);
+            }}
+            onTickAll={() => changeTicks((cur) => tickAllOf(cur, otherSerials))}
+            onTickNone={() => changeTicks((cur) => tickNoneOf(cur, otherSerials))}
+            onKey={press}
+            onWake={() => player.current?.send(wakeMsg())}
+            onText={(t) => player.current?.send(t.length > 100 ? pasteMsg(t) : textMsg(t))}
+            stats={stats}
+            problem={problem}
+            others={shown.length}
+            live={tiles.live.size}
+          />
+        )}
+        <CockpitWall phones={shown} unticked={unticked} onTick={tick} tiles={tiles} enabled={support.ok && visible} syncOn={syncOn} skipped={skippedBy} />
+      </div>
+    );
   return (
-    <div className={fs.on ? "flex h-[calc(100dvh-1rem)] gap-3" : "flex flex-col gap-6 lg:flex-row lg:items-start"}>
-      {fs.on && <Filmstrip phones={phones} serial={serial} />}
-      <div className={fs.on ? "flex min-w-0 flex-1 flex-col items-center justify-center" : `mx-auto w-full shrink-0 ${landscape ? "max-w-[44rem]" : "max-w-[24rem]"}`}>
-        <div className="max-w-full rounded-[2rem] border-[4px] border-ink bg-ink p-2.5 shadow-xl" style={fs.on ? { width: fullScreenPhoneWidth(shape) } : undefined}>
+    <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
+      <div className={`mx-auto w-full shrink-0 ${landscape ? "max-w-[44rem]" : "max-w-[24rem]"}`}>
+        <div className="rounded-[2rem] border-[4px] border-ink bg-ink p-2.5 shadow-xl">
           <div
             className="relative max-w-full overflow-hidden rounded-[1.4rem] bg-[#26354b]"
             style={{ aspectRatio: shape ? `${shape.w} / ${shape.h}` : "9 / 19.5" }}
           >
-            <StreamCanvas
-              serial={serial}
-              profile="focus"
-              interactive
-              restartKey={current.temp_level}
-              playerRef={player}
-              onEvent={onEvent}
-              onState={onState}
-              onStats={setStats}
-              onShape={(w, h) => setShape((s) => (s && s.w === w && s.h === h ? s : { w, h }))}
-            />
+            {picture}
           </div>
         </div>
         <div className="mt-3 grid grid-cols-3 gap-2">
@@ -502,7 +558,7 @@ function FocusView({ serial, phones, current, toolsOpen }: { serial: string; pho
         </div>
       </div>
 
-      <div className={fs.on ? `grid w-[22rem] shrink-0 content-start gap-5 overflow-y-auto pr-1 ${toolsOpen ? "" : "hidden"}` : "grid flex-1 gap-5"}>
+      <div className="grid flex-1 gap-5">
         <div className="rounded-lg border border-line bg-panel p-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -613,37 +669,58 @@ export default function ScreenPage({ serial }: { serial: string }) {
     next: () => go(neighbor(readySerials, serial, 1)),
   });
 
-  const controls = (
-    <>
-      {current && (
-        <span className="flex items-center gap-3 text-[0.95rem]">
-          {fs.on && <span className="font-semibold">{phoneName(current)}</span>}
-          <Battery level={current.battery} />
-          <Temp value={current.temp} level={current.temp_level} />
-          <span className="text-muted">{current.model}</span>
-        </span>
-      )}
-      {fs.on && current?.state === "device" && (
-        <button className="btn" onClick={() => setToolsOpen((o) => !o)} aria-pressed={toolsOpen}>
-          {toolsOpen ? "Hide tools" : "Show tools"}
-        </button>
-      )}
-      <button className="btn" onClick={fs.toggle} title="Ctrl+Alt+F">
-        {fs.on ? "Exit full screen" : "Full screen"}
-      </button>
-      <ViewSwitch
-        view="focus"
-        onChange={() => {
-          writeView("wall");
-          navigate("/screen");
-        }}
-      />
-    </>
+  // Where every other phone sits in the full-screen grid: opening one from there gives its slot to the phone that was open.
+  const [slots, setSlots] = useState<Slots | null>(null);
+  const slotted = reconcileSlots(slots, phones.map((p) => p.serial), serial);
+  if (slotted !== slots) setSlots(slotted);
+
+  const toWall = () => {
+    writeView("wall");
+    navigate("/screen");
+  };
+  const toolsButton = current?.state === "device" && (
+    <button className="btn" onClick={() => setToolsOpen((o) => !o)} aria-pressed={toolsOpen}>
+      {toolsOpen ? "Hide tools" : "Show tools"}
+    </button>
   );
 
   return (
     <div>
-      {fs.on ? <ScreenBar>{controls}</ScreenBar> : <PageHead title={current ? `${phoneName(current)} screen` : "Screen"}>{controls}</PageHead>}
+      {fs.on ? (
+        <ScreenBar
+          solid
+          identity={
+            current && (
+              <>
+                <Tape phone={current} size="md" />
+                <span className="truncate text-muted">{current.model}</span>
+                <Battery level={current.battery} />
+                <Temp value={current.temp} level={current.temp_level} />
+              </>
+            )
+          }
+        >
+          <ViewSwitch view="focus" onChange={toWall} />
+          {toolsButton}
+          <button className="btn" onClick={fs.toggle} title="Ctrl+Alt+F">
+            Exit full screen
+          </button>
+        </ScreenBar>
+      ) : (
+        <PageHead title={current ? `${phoneName(current)} screen` : "Screen"}>
+          {current && (
+            <span className="flex items-center gap-3 text-[0.95rem]">
+              <Battery level={current.battery} />
+              <Temp value={current.temp} level={current.temp_level} />
+              <span className="text-muted">{current.model}</span>
+            </span>
+          )}
+          <button className="btn" onClick={fs.toggle} title="Ctrl+Alt+F">
+            Full screen
+          </button>
+          <ViewSwitch view="focus" onChange={toWall} />
+        </PageHead>
+      )}
       {!(fs.on && current?.state === "device") && (
         <nav className="-mx-1 mb-5 flex gap-2 overflow-x-auto px-1 pb-1" aria-label="Choose a phone">
           {phones.map((p) => (
@@ -661,7 +738,7 @@ export default function ScreenPage({ serial }: { serial: string }) {
         </nav>
       )}
       {current?.state === "device" ? (
-        <FocusView key={serial} serial={serial} phones={phones} current={current} toolsOpen={toolsOpen} />
+        <FocusView key={serial} serial={serial} phones={phones} current={current} toolsOpen={toolsOpen} slots={slotted} />
       ) : (
         <p className="rounded-lg border border-dashed border-line bg-panel p-6 text-muted">
           {data && !ready.length
