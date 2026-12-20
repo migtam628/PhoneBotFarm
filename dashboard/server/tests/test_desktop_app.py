@@ -251,6 +251,19 @@ def test_git_for_windows_link_exe_does_not_count_as_the_c_plus_plus_tools():
         assert "vswhere" in text
 
 
+@pytest.mark.parametrize("path", ["install.ps1", "desktop/build-windows.ps1", "windows/pf-view.ps1"])
+def test_powershell_scripts_never_put_a_colon_straight_after_a_variable_in_a_string(path):
+    """"$exe: ..." is read as a drive-qualified variable and is a parse error (it only shows up when the script is parsed
+    by PowerShell, which CI does but this machine can't). Write "${exe}: ..." instead."""
+    bad = []
+    for number, line in enumerate((REPO / path).read_text(encoding="utf-8").splitlines(), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        for m in re.finditer(r"\$([A-Za-z_]\w*):(?=[^\w{$?^])", line):
+            bad.append(f"{path}:{number}: ${m.group(1)}:")
+    assert not bad, bad
+
+
 def test_the_window_app_is_a_gui_program_on_windows():
     main = (TAURI / "src" / "main.rs").read_text(encoding="utf-8")
     assert 'windows_subsystem = "windows"' in main, "a console window would open behind the tray icon"

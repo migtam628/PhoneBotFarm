@@ -778,7 +778,7 @@ function Install-DesktopStep {
         return
     }
     $script:DesktopExe = $exe
-    Write-Ok "Installed $exe: a tray icon and a window for the dashboard (Start menu > PhoneBotFarm Desktop)"
+    Write-Ok "Installed ${exe}: a tray icon and a window for the dashboard (Start menu > PhoneBotFarm Desktop)"
     if ($script:DesktopWasRunning) { Write-Info "It was closed so it could be updated. Open it again from the Start menu." }
 }
 
