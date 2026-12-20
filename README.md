@@ -123,11 +123,12 @@ Nothing needs WSL. It sets up:
 | `~/pf`, commands | The same as on Ubuntu, in `%USERPROFILE%\pf`. The `pf-*` commands work in any new PowerShell or Command Prompt window |
 | Maestro | Java 17 (Eclipse Temurin) and Maestro 2.13.0, pinned and checksum-checked, in `C:\Program Files\PhoneBotFarm` |
 | Dashboard | Port 8080, started at boot by the **PhoneBotFarm Dashboard** scheduled task as your account, with nobody logged in. It also runs the 10-minute health check. Windows Firewall allows it on private networks and from Tailscale |
+| Desktop app | [PhoneBotFarm Desktop](desktop/README.md#windows): a tray icon and a window for the dashboard, built on this PC from the same sources and installed in `C:\Program Files\PhoneBotFarm Desktop` with a Start menu entry for everyone. If the PC has no Rust or no Microsoft C++ build tools, the installer fetches them first (Rust's own installer, checked against the checksum Rust publishes; Microsoft's installer, which must carry Microsoft's digital signature; the C++ tools are a few GB and take 10 to 20 minutes, and the first app build takes several minutes more). A failure here is a warning and leaves the dashboard alone |
 | Tailscale | Installed with winget; run `tailscale up --unattended` once |
 
-Options go after the command, for example `-Phones 10 -Yes`: `-Phones N  -AlertUrl URL  -ComputerName pf-host  -NoDashboard  -DashboardPort N  -DashboardPassword PW  -NoMaestro  -NoTailscale  -Yes  -DryRun  -Help`. From a copy of the repo, run `powershell -ExecutionPolicy Bypass -File .\install.ps1`.
+Options go after the command, for example `-Phones 10 -Yes`: `-Phones N  -AlertUrl URL  -ComputerName pf-host  -NoDashboard  -DashboardPort N  -DashboardPassword PW  -NoMaestro  -NoDesktop  -NoTailscale  -Yes  -DryRun  -Help`. From a copy of the repo, run `powershell -ExecutionPolicy Bypass -File .\install.ps1`.
 
-There is also a tray app and dashboard window for Windows, [PhoneBotFarm Desktop](desktop/README.md#windows). Build it with `desktop\build-windows.ps1` (the installer doesn't build it yet).
+Running the installer again updates the dashboard and the desktop app together (the app is closed while it is replaced; open it again from the Start menu). `-NoDesktop` skips the desktop app, and so does `-NoDashboard`, since the app only shows the dashboard. The app is built for 64-bit Intel/AMD PCs. To build only the app, see [desktop/README.md](desktop/README.md#windows).
 
 Two Windows extras: Samsung phones need [Samsung's USB driver](https://developer.samsung.com/android-usb-driver), and Windows Update can restart the PC in the middle of a nightly run, so set **Active hours** (or pause updates) in Settings > Windows Update. If your network is set to **Public**, other computers on the LAN can't open the dashboard until you set it to **Private**.
 

@@ -4,7 +4,8 @@ PhoneBotFarm host installer for Windows 10 and 11
 Sets up a Windows PC (a mini PC works well) as the host for the 10-phone test lab:
   adb from Google, Python automation env, pf-* commands, the PhoneBotFarm dashboard
   (port 8080, starts at boot without anyone logged in), Java and Maestro for UI tests,
-  no-sleep power settings, and Tailscale.
+  no-sleep power settings, Tailscale, and PhoneBotFarm Desktop (a tray icon and a window for
+  the dashboard, built on this PC; Rust and Microsoft's C++ build tools are installed for it).
 The Linux installer (install.sh) also sets up STF; on Windows the dashboard's Screen
 page does that job. Nothing here needs WSL.
 
@@ -26,6 +27,7 @@ param(
     [string]$ComputerName = "",
     [switch]$NoDashboard,
     [switch]$NoMaestro,
+    [switch]$NoDesktop,
     [int]$DashboardPort = 8080,
     [string]$DashboardPassword = $env:PF_DASHBOARD_PASSWORD,
     [switch]$NoTailscale,
@@ -52,6 +54,12 @@ $ScrcpySha256 = "764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc53
 $JavaUrl = "https://api.adoptium.net/v3/binary/latest/17/ga/windows/x64/jre/hotspot/normal/eclipse"
 $PythonVersion = "3.12.10"
 $PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-amd64.exe"
+# The desktop app is built here. Rust: rustup's own installer, checked against the checksum Rust publishes next to it.
+# Microsoft's C++ build tools, which Rust links with: Microsoft's own installer (aka.ms is Microsoft's redirect), whose
+# digital signature is checked. Both are only fetched when missing.
+$RustupUrl = "https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe"
+$BuildToolsUrl = "https://aka.ms/vs/17/release/vs_BuildTools.exe"
+$BuildToolsMinFreeGb = 12
 
 $ProgDir = Join-Path $env:ProgramFiles "PhoneBotFarm"
 $AppDir = Join-Path $ProgDir "app"
@@ -59,6 +67,7 @@ $BinDir = Join-Path $ProgDir "bin"
 $PtDir = Join-Path $ProgDir "platform-tools"
 $JavaDir = Join-Path $ProgDir "java"
 $MaestroDir = Join-Path $ProgDir "maestro"
+$DesktopDir = Join-Path $env:ProgramFiles "PhoneBotFarm Desktop"
 $DataDir = Join-Path $env:ProgramData "PhoneBotFarm"
 $Conf = Join-Path $DataDir "phonebotfarm.conf"
 $StateDir = Join-Path $DataDir "state"
@@ -68,11 +77,13 @@ $Log = Join-Path $env:TEMP "phonebotfarm-install.log"
 $Detail = "$Log.detail"
 
 $script:Step = 0
-$script:Total = 11
+$script:Total = 12
 $script:Warnings = New-Object System.Collections.Generic.List[string]
 $script:DashUrl = ""
 $script:DashGenerated = ""
 $script:Py = ""
+$script:DesktopExe = ""
+$script:DesktopWasRunning = $false
 $script:Src = $AppDir
 $script:Failed = $false
 
@@ -88,6 +99,8 @@ Usage: install.ps1 [options]
   -ComputerName NAME       rename this PC (the guide uses pf-host; takes effect after a restart)
   -NoDashboard             skip the PhoneBotFarm dashboard
   -NoMaestro               skip Java and Maestro (UI test runs)
+  -NoDesktop               skip PhoneBotFarm Desktop (tray icon and window for the dashboard; built here,
+                           and Rust and Microsoft's C++ build tools are installed for it when missing)
   -DashboardPort N         port for the dashboard (default 8080)
   -DashboardPassword PW    set the dashboard password without asking (or set PF_DASHBOARD_PASSWORD)
   -NoTailscale             skip Tailscale
@@ -261,6 +274,7 @@ function Test-Preflight {
     $inc = "adb, Python env, pf-* commands"
     if (-not $NoDashboard) { $inc += ", dashboard on port $DashboardPort with health checks" }
     if (-not $NoMaestro) { $inc += ", Maestro" }
+    if (-not $NoDesktop -and -not $NoDashboard) { $inc += ", desktop app" }
     if (-not $NoTailscale) { $inc += ", Tailscale" }
     Write-Info "Includes:  $inc"
     if ($DryRun) { Write-Info "Dry run: nothing will be changed." }
@@ -322,6 +336,13 @@ function Install-SourceStep {
             catch { if ($try -ge 5) { throw }; Start-Sleep -Seconds 2 }
         }
         Copy-Item -Recurse -Path (Join-Path $here $d) -Destination $dest
+    }
+    # The desktop app's sources (small), which the desktop step builds. Not the build output a build by hand leaves beside them.
+    $deskSrc = Join-Path $here "desktop"
+    if (Test-Path $deskSrc) {
+        robocopy $deskSrc (Join-Path $AppDir "desktop") /MIR /XD target gen /NFL /NDL /NJH /NJS /NP | Out-Null
+        if ($LASTEXITCODE -gt 7) { Write-Warn "Couldn't copy the desktop app's sources (robocopy exit code $LASTEXITCODE), so the desktop app can't be built." }
+        $global:LASTEXITCODE = 0
     }
     Copy-Item -Force -Path (Join-Path $here "install.ps1") -Destination $AppDir
     $script:Src = $AppDir
@@ -615,6 +636,152 @@ function Install-ScrcpyStep {
     Write-Ok "scrcpy server $ScrcpyVersion in $StateDir"
 }
 
+# ------------------------------------------------------------------ desktop app
+# Microsoft's C++ tools, which Rust links with. vswhere is the reliable way to ask; link.exe on PATH is only a fallback, and
+# Git for Windows has an unrelated link.exe in usr\bin, so that one doesn't count.
+function Test-CppTools {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vswhere) {
+        $found = & $vswhere -products * -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if ($found) { return $true }
+    }
+    $link = Get-Command link.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    return [bool]($link -and $link.Source -notmatch '\\usr\\bin\\')
+}
+
+# Rust, on PATH or where rustup puts it (a window opened before Rust was installed doesn't know yet).
+function Test-Cargo {
+    if (Get-Command cargo.exe -ErrorAction SilentlyContinue) { return $true }
+    return (Test-Path (Join-Path $env:USERPROFILE ".cargo\bin\cargo.exe"))
+}
+
+# Rust's installer, downloaded and checked against the checksum Rust publishes next to it. Returns its path, or $null
+# (after saying why) when it can't be had or doesn't match. Nothing is run here.
+function Get-RustupInstaller {
+    $exe = Join-Path ([IO.Path]::GetTempPath()) ("rustup-init-" + [guid]::NewGuid().ToString("N") + ".exe")
+    try {
+        Invoke-WebRequest -Uri $RustupUrl -OutFile $exe -UseBasicParsing
+        $published = (Invoke-WebRequest -Uri "$RustupUrl.sha256" -UseBasicParsing).Content
+    } catch {
+        Remove-Item -Force $exe -ErrorAction SilentlyContinue
+        Write-Warn "Couldn't download Rust's installer, so the desktop app wasn't built. Run this installer again when you're online."
+        return $null
+    }
+    if ($published -is [byte[]]) { $published = [Text.Encoding]::ASCII.GetString($published) }
+    $want = ([string]$published).Trim() -split '\s+' | Select-Object -First 1
+    $got = (Get-FileHash -Algorithm SHA256 -Path $exe).Hash
+    if ($want -notmatch '^[0-9a-fA-F]{64}$' -or $got -ne $want) {
+        Remove-Item -Force $exe -ErrorAction SilentlyContinue
+        Write-Warn "Rust's installer didn't match the checksum Rust publishes for it, so it was not run and the desktop app wasn't built."
+        return $null
+    }
+    return $exe
+}
+
+# Microsoft's installer for the C++ build tools, downloaded and checked: it must carry a valid digital signature from Microsoft.
+# Returns its path, or $null (after saying why). Nothing is run here.
+function Get-BuildToolsInstaller {
+    $exe = Join-Path ([IO.Path]::GetTempPath()) ("vs_BuildTools-" + [guid]::NewGuid().ToString("N") + ".exe")
+    try { Invoke-WebRequest -Uri $BuildToolsUrl -OutFile $exe -UseBasicParsing }
+    catch {
+        Remove-Item -Force $exe -ErrorAction SilentlyContinue
+        Write-Warn "Couldn't download Microsoft's C++ build tools installer, so the desktop app wasn't built. Run this installer again when you're online."
+        return $null
+    }
+    $sig = Get-AuthenticodeSignature -FilePath $exe
+    if ($sig.Status -ne "Valid" -or -not $sig.SignerCertificate -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+        Remove-Item -Force $exe -ErrorAction SilentlyContinue
+        Write-Warn "The C++ build tools installer wasn't signed by Microsoft, so it was not run and the desktop app wasn't built."
+        return $null
+    }
+    return $exe
+}
+
+function Install-CppTools {
+    $drive = $env:SystemDrive.TrimEnd(':')
+    $freeGb = [math]::Round((Get-PSDrive -Name $drive).Free / 1GB, 1)
+    if ($freeGb -lt $BuildToolsMinFreeGb) {
+        Write-Warn "The C++ build tools need about $BuildToolsMinFreeGb GB free on ${drive}: and there is $freeGb GB, so the desktop app wasn't built. Free some space and run this installer again (or skip the app with -NoDesktop)."
+        return $false
+    }
+    Write-Info "Installing Microsoft's C++ build tools (one time, a few GB, 10 to 20 minutes): Rust links the app with them."
+    $exe = Get-BuildToolsInstaller
+    if (-not $exe) { return $false }
+    $arguments = @("--quiet", "--wait", "--norestart", "--nocache", "--add", "Microsoft.VisualStudio.Workload.VCTools", "--includeRecommended")
+    Add-Content -Path $Detail -Value "> $exe $($arguments -join ' ')" -Encoding UTF8
+    # Start-Process, not &: the installer is a window program, which & doesn't wait for.
+    $code = (Start-Process -FilePath $exe -ArgumentList $arguments -Wait -PassThru).ExitCode
+    Add-Content -Path $Detail -Value "exit code $code" -Encoding UTF8
+    Remove-Item -Force $exe -ErrorAction SilentlyContinue
+    # 3010 means "done, restart when convenient"; what counts is whether the tools are there.
+    if (-not (Test-CppTools)) {
+        Write-Warn "Microsoft's C++ build tools didn't install (exit code $code), so the desktop app wasn't built. Details: $Detail"
+        return $false
+    }
+    Write-Ok "Installed Microsoft's C++ build tools"
+    return $true
+}
+
+function Install-Rust {
+    Write-Info "Installing Rust (one time, into ~\.cargo): it builds the desktop app."
+    $exe = Get-RustupInstaller
+    if (-not $exe) { return $false }
+    # --no-modify-path: the build script finds ~\.cargo\bin by itself, so PATH is left alone.
+    $code = Invoke-Quiet -Exe $exe -Arguments @("-y", "--profile", "minimal", "--no-modify-path") -AllowFail
+    Remove-Item -Force $exe -ErrorAction SilentlyContinue
+    if ($code -ne 0 -or -not (Test-Cargo)) {
+        Write-Warn "Rust didn't install, so the desktop app wasn't built. Details: $Detail"
+        return $false
+    }
+    Write-Ok "Installed Rust in ~\.cargo"
+    return $true
+}
+
+# PhoneBotFarm Desktop: the Tauri app with the tray icon and a window for the dashboard, built on this PC from the same
+# sources as the dashboard, so one run of this installer updates both. It goes in Program Files with a Start menu entry for
+# everyone. A failure here is a warning: the dashboard is already installed.
+function Install-DesktopStep {
+    Write-Step "PhoneBotFarm Desktop app (tray icon and window for the dashboard)"
+    if ($NoDesktop) { Write-Info "Skipped (-NoDesktop)"; return }
+    if ($NoDashboard) { Write-Info "Skipped (it shows the dashboard, and -NoDashboard skipped that)"; return }
+    if ($DryRun) {
+        Show-Dry "install Rust and Microsoft's C++ build tools if they are missing (checked before they run)"
+        Show-Dry "build the desktop app with desktop\build-windows.ps1 into $DesktopDir and add it to the Start menu"
+        return
+    }
+    $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    if ($arch -ne "AMD64") {
+        Write-Warn "The desktop app is only built for 64-bit Intel/AMD PCs so far ($arch isn't supported), so it wasn't built. Use -NoDesktop to skip this step."
+        return
+    }
+    $build = Join-Path $script:Src "desktop\build-windows.ps1"
+    if (-not (Test-Path $build)) { Write-Warn "The desktop app's build script is missing from $script:Src\desktop, so the app wasn't built."; return }
+
+    $haveCpp = Test-CppTools
+    $haveRust = Test-Cargo
+    if (-not $haveCpp -or -not $haveRust) {
+        $missing = @(); if (-not $haveCpp) { $missing += "Microsoft's C++ build tools (a few GB)" }; if (-not $haveRust) { $missing += "Rust" }
+        if (-not (Confirm-Step "The desktop app is built on this PC, which needs $($missing -join ' and '). Install $(if ($missing.Count -gt 1) { 'them' } else { 'it' }) now?")) {
+            Write-Info "Skipped. Run this installer again when you want the app (or use -NoDesktop to stop being asked)."
+            return
+        }
+    }
+    if (-not $haveCpp -and -not (Install-CppTools)) { return }
+    if (-not $haveRust -and -not (Install-Rust)) { return }
+
+    $script:DesktopWasRunning = [bool](Get-Process -Name "phonebotfarm-desktop" -ErrorAction SilentlyContinue)
+    Write-Info "Building it from this version's sources (the first build takes several minutes, later ones are quick)..."
+    $code = Invoke-Quiet -Exe "powershell.exe" -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $build, "-OutDir", $DesktopDir) -AllowFail
+    $exe = Join-Path $DesktopDir "phonebotfarm-desktop.exe"
+    if ($code -ne 0 -or -not (Test-Path $exe)) {
+        Write-Warn "The desktop app didn't build (the dashboard is not affected). Details: $Detail"
+        return
+    }
+    $script:DesktopExe = $exe
+    Write-Ok "Installed ${exe}: a tray icon and a window for the dashboard (Start menu > PhoneBotFarm Desktop)"
+    if ($script:DesktopWasRunning) { Write-Info "It was closed so it could be updated. Open it again from the Start menu." }
+}
+
 function Get-TailscaleExe {
     $exe = Join-Path $env:ProgramFiles "Tailscale\tailscale.exe"
     if (Test-Path $exe) { return $exe }
@@ -725,6 +892,9 @@ function Show-Summary {
   3. pf-configure   apply animations off, dark mode, 2-minute timeout to all
   4. pf-status      every phone should say "device"
 "@
+    if ($script:DesktopExe) {
+        Write-Host "  Desktop app:   Start menu > PhoneBotFarm Desktop (a phone icon by the clock; it may be under the ^ arrow)"
+    }
     if ($script:DashUrl) {
         Write-Host "  Dashboard:     $script:DashUrl"
         $ts = Get-TailscaleExe
@@ -757,6 +927,7 @@ try {
     Install-MaestroStep
     Install-DashboardStep
     Install-ScrcpyStep
+    Install-DesktopStep
     Install-TailscaleStep
     Test-InstallStep
     Show-Summary
