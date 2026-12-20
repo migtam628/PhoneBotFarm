@@ -185,6 +185,72 @@ def test_the_windows_build_script_matches_the_app_and_builds_in_a_copy():
     assert 'option_env!("PF_WINDOWS_INSTALLER_URL")' in lib
 
 
+def ps_function(name: str) -> str:
+    """The text of one function in install.ps1 (they all start at column 0 and end with a } at column 0)."""
+    m = re.search(rf"^function {re.escape(name)} \{{.*?^\}}$", WINDOWS_INSTALLER, re.M | re.S)
+    assert m, f"install.ps1 has no function {name}"
+    return m.group(0)
+
+
+def test_the_windows_installer_has_a_desktop_step_that_can_be_skipped_and_is_counted():
+    assert re.search(r"^\s+\[switch\]\$NoDesktop,$", WINDOWS_INSTALLER, re.M)
+    usage = ps_function("Show-Usage")
+    assert "-NoDesktop" in usage
+    steps = re.findall(r'^\s+Write-Step "', WINDOWS_INSTALLER, re.M)
+    total = int(re.search(r"^\$script:Total = (\d+)$", WINDOWS_INSTALLER, re.M).group(1))
+    assert total == len(steps), "the [n/N] counter must match the number of steps"
+    main = WINDOWS_INSTALLER.split("# ------------------------------------------------------------------ main")[1]
+    calls = re.findall(r"^    (Install-\w+|Test-InstallStep|Set-PowerStep)$", main, re.M)
+    assert calls.index("Install-DesktopStep") > calls.index("Install-DashboardStep"), "the app watches the dashboard, which must exist first"
+    step = ps_function("Install-DesktopStep")
+    assert "$NoDesktop" in step and "$NoDashboard" in step and "$DryRun" in step
+    assert step.index("$NoDesktop") < step.index("Install-CppTools") < step.index("Install-Rust") < step.index("Invoke-Quiet")
+
+
+def test_the_windows_installer_installs_the_app_where_the_build_script_and_the_app_expect_it():
+    build = (DESKTOP / "build-windows.ps1").read_text(encoding="utf-8")
+    name = re.search(r'^\$Name = "([^"]+)"$', build, re.M).group(1)
+    assert ps_assign("DesktopDir") == f'Join-Path $env:ProgramFiles "{name}"'
+    step = ps_function("Install-DesktopStep")
+    assert re.search(r'-File", \$build, "-OutDir", \$DesktopDir', step), "the build script is told where to put the app"
+    assert '$build = Join-Path $script:Src "desktop\\build-windows.ps1"' in step
+    assert re.search(r"^\s+\[string\]\$OutDir = \"\",$", build, re.M), "build-windows.ps1 takes -OutDir"
+    exe = re.search(r'^\$Exe = "([^"]+)"$', build, re.M).group(1)
+    assert f'$exe = Join-Path $DesktopDir "{exe}"' in step, "the installer checks for the exe the build script makes"
+    # The sources the build needs are copied next to the dashboard's, without the build output a build by hand leaves.
+    source = ps_function("Install-SourceStep")
+    assert re.search(r'robocopy \$deskSrc \(Join-Path \$AppDir "desktop"\) /MIR /XD target gen ', source)
+
+
+def test_the_windows_installer_checks_what_it_downloads_before_running_it():
+    rust_url = ps_assign("RustupUrl").strip('"')
+    assert rust_url == "https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe"
+    assert ps_assign("BuildToolsUrl").strip('"') == "https://aka.ms/vs/17/release/vs_BuildTools.exe"
+    rustup = ps_function("Get-RustupInstaller")
+    assert '"$RustupUrl.sha256"' in rustup and "Get-FileHash -Algorithm SHA256" in rustup
+    assert "[byte[]]" in rustup, "Rust serves the checksum as binary/octet-stream, which Windows PowerShell 5.1 returns as bytes"
+    assert "return $null" in rustup and "Remove-Item" in rustup, "a file that doesn't match is deleted and never returned"
+    tools = ps_function("Get-BuildToolsInstaller")
+    assert "Get-AuthenticodeSignature" in tools and '-ne "Valid"' in tools and "O=Microsoft Corporation" in tools
+    assert tools.index("Get-AuthenticodeSignature") < tools.index("return $exe")
+    # ...and each is only run on the path that came back from its checking function.
+    install_rust = ps_function("Install-Rust")
+    assert install_rust.index("Get-RustupInstaller") < install_rust.index("Invoke-Quiet")
+    assert "if (-not $exe) { return $false }" in install_rust
+    install_cpp = ps_function("Install-CppTools")
+    assert install_cpp.index("Get-BuildToolsInstaller") < install_cpp.index("Start-Process")
+    assert "if (-not $exe) { return $false }" in install_cpp
+    assert "--includeRecommended" in install_cpp and "Microsoft.VisualStudio.Workload.VCTools" in install_cpp
+    assert "-Wait" in install_cpp, "the bootstrapper is a window program, which & does not wait for"
+    assert "--no-modify-path" in install_rust
+
+
+def test_git_for_windows_link_exe_does_not_count_as_the_c_plus_plus_tools():
+    for text in (ps_function("Test-CppTools"), (DESKTOP / "build-windows.ps1").read_text(encoding="utf-8")):
+        assert r"'\\usr\\bin\\'" in text
+        assert "vswhere" in text
+
+
 def test_the_window_app_is_a_gui_program_on_windows():
     main = (TAURI / "src" / "main.rs").read_text(encoding="utf-8")
     assert 'windows_subsystem = "windows"' in main, "a console window would open behind the tray icon"

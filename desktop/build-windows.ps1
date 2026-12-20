@@ -61,11 +61,16 @@ if (-not (Get-Command cargo.exe -ErrorAction SilentlyContinue)) {
 }
 
 # Microsoft's C++ tools: Rust links with them. Without them cargo's own message is hard to read.
+# vswhere is the reliable way to ask. link.exe on PATH is only a fallback, and Git for Windows has an unrelated link.exe in usr\bin.
 $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
-$haveCpp = [bool](Get-Command link.exe -ErrorAction SilentlyContinue)
-if (-not $haveCpp -and (Test-Path $vswhere)) {
+$haveCpp = $false
+if (Test-Path $vswhere) {
     $found = & $vswhere -products * -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
     $haveCpp = [bool]$found
+}
+if (-not $haveCpp) {
+    $link = Get-Command link.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    $haveCpp = [bool]($link -and $link.Source -notmatch '\\usr\\bin\\')
 }
 if (-not $haveCpp) {
     Stop-Build ("Microsoft's C++ build tools aren't installed. Install them with: winget install Microsoft.VisualStudio.2022.BuildTools " +

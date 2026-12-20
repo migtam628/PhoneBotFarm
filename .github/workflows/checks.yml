@@ -513,10 +513,94 @@ jobs:
         run: |
           foreach ($f in 'app', 'venv', 'pip', 'secrets') { Set-Content -Path "$f.py" -Value "raise SystemExit('a stray $f.py in the starting folder ran')" }
 
+      - name: A dry run says what the desktop step would do, -NoDesktop skips it, and nothing is installed
+        shell: powershell
+        run: |
+          $out = powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -DryRun -Yes -NoTailscale | Out-String
+          if ($LASTEXITCODE -ne 0) { Write-Host $out; throw "The dry run failed" }
+          if ($out -notmatch 'build-windows\.ps1') { Write-Host $out; throw "The dry run doesn't say it would build the desktop app" }
+          $out = powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -DryRun -Yes -NoTailscale -NoDesktop | Out-String
+          if ($LASTEXITCODE -ne 0) { Write-Host $out; throw "The dry run with -NoDesktop failed" }
+          if ($out -notmatch 'Skipped \(-NoDesktop\)' -or $out -match 'build-windows\.ps1') { Write-Host $out; throw "-NoDesktop didn't skip the desktop app" }
+          if (Test-Path "$env:ProgramFiles\PhoneBotFarm") { throw "A dry run installed something" }
+
+      # The real Rust and Microsoft installers must pass the installer's own checks; a tampered one must be refused and
+      # deleted. The two functions are taken out of install.ps1 itself, so this tests the code people run. Nothing is run.
+      - name: Downloads are checked before they are run (real ones pass, tampered ones are refused)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
+          $text = Get-Content -Raw .\install.ps1
+          $ast = [System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$null)
+          $names = 'Get-RustupInstaller', 'Get-BuildToolsInstaller'
+          $fns = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $names -contains $n.Name }, $true))
+          if ($fns.Count -ne 2) { throw "Expected 2 functions in install.ps1, found $($fns.Count)" }
+          foreach ($f in $fns) { . ([scriptblock]::Create($f.Extent.Text)) }
+          $RustupUrl = [regex]::Match($text, '(?m)^\$RustupUrl = "(.*)"\r?$').Groups[1].Value
+          $BuildToolsUrl = [regex]::Match($text, '(?m)^\$BuildToolsUrl = "(.*)"\r?$').Groups[1].Value
+          if (-not $RustupUrl -or -not $BuildToolsUrl) { throw "Couldn't read the download addresses from install.ps1" }
+          $script:warnings = New-Object System.Collections.Generic.List[string]
+          function Write-Warn([string]$t) { Write-Host "warning: $t"; $script:warnings.Add($t) }
+          $script:tamper = "none"
+          function Invoke-WebRequest {
+              param([string]$Uri, [string]$OutFile, [switch]$UseBasicParsing)
+              if ($script:tamper -eq "checksum" -and $Uri -like "*.sha256") { return [pscustomobject]@{ Content = ("0" * 64) } }
+              if ($script:tamper -eq "unsigned" -and $OutFile) { Set-Content -Path $OutFile -Value "a program nobody signed"; return }
+              $p = @{ Uri = $Uri; UseBasicParsing = $true }
+              if ($OutFile) { $p.OutFile = $OutFile }
+              Microsoft.PowerShell.Utility\Invoke-WebRequest @p
+          }
+          $temp = [IO.Path]::GetTempPath()
+          $rust = Get-RustupInstaller
+          if (-not $rust -or -not (Test-Path $rust)) { throw "Rust's real installer was refused" }
+          Write-Host "rustup-init.exe accepted: $((Get-Item $rust).Length) bytes"
+          $tools = Get-BuildToolsInstaller
+          if (-not $tools -or -not (Test-Path $tools)) { throw "Microsoft's real installer was refused" }
+          Write-Host "vs_BuildTools.exe accepted: $((Get-Item $tools).Length) bytes"
+          Remove-Item -Force $rust, $tools
+          if ($script:warnings.Count -ne 0) { throw "The real installers caused warnings" }
+          $script:tamper = "checksum"
+          if (Get-RustupInstaller) { throw "A Rust installer with the wrong checksum was accepted" }
+          if (@(Get-ChildItem $temp -Filter "rustup-init-*.exe" -ErrorAction SilentlyContinue).Count) { throw "The refused Rust installer was left behind" }
+          $script:tamper = "unsigned"
+          if (Get-BuildToolsInstaller) { throw "An unsigned C++ build tools installer was accepted" }
+          if (@(Get-ChildItem $temp -Filter "vs_BuildTools-*.exe" -ErrorAction SilentlyContinue).Count) { throw "The refused installer was left behind" }
+          if ($script:warnings.Count -ne 2) { throw "Expected two warnings, got $($script:warnings.Count)" }
+
       # Windows PowerShell 5.1, the one every Windows 10 and 11 PC has.
       - name: Install (first run)
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Yes -NoTailscale -Phones 10 -DashboardPassword $env:PW
+
+      - name: The desktop app is installed for everyone, is a window program, and starts with the installed dashboard
+        shell: powershell
+        run: |
+          $exe = Join-Path $env:ProgramFiles "PhoneBotFarm Desktop\phonebotfarm-desktop.exe"
+          if (-not (Test-Path $exe)) { Get-Content "$env:TEMP\phonebotfarm-install.log.detail" -Tail 60; throw "The desktop app wasn't installed" }
+          $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\PhoneBotFarm Desktop.lnk"))
+          if ($link.TargetPath -ne $exe) { throw "The Start menu entry points at '$($link.TargetPath)'" }
+          $src = Join-Path $env:ProgramFiles "PhoneBotFarm\app\desktop"
+          if (-not (Test-Path (Join-Path $src "build-windows.ps1"))) { throw "The desktop sources weren't copied next to the dashboard" }
+          foreach ($junk in "target", "src-tauri\gen") { if (Test-Path (Join-Path $src $junk)) { throw "Build output ($junk) was copied with the sources" } }
+          @'
+          import struct, sys
+          data = open(sys.argv[1], "rb").read()
+          pe = struct.unpack_from("<I", data, 0x3C)[0]
+          assert data[pe:pe + 4] == b"PE\0\0", "not a Windows program"
+          subsystem = struct.unpack_from("<H", data, pe + 24 + 68)[0]
+          assert subsystem == 2, f"subsystem {subsystem}: a console program would open a black window behind the tray icon"
+          assert b"https://raw.githubusercontent.com/migtam628/PhoneBotFarm/main/install.ps1" in data, "its Update item doesn't know the installer's address"
+          print("window program with the installer's address built in,", len(data) // 1024, "KB")
+          '@ | Set-Content -Path check_exe.py -Encoding ascii
+          python check_exe.py $exe
+          if ($LASTEXITCODE -ne 0) { throw "The installed exe failed its checks" }
+          $app = Start-Process $exe -PassThru
+          try {
+            Start-Sleep -Seconds 8
+            if ($app.HasExited) { throw "The app exited with code $($app.ExitCode)" }
+            Write-Host "the app is up next to the installed dashboard"
+          } finally { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue }
 
       - name: The dashboard runs as a startup task under this user
         shell: powershell
@@ -580,6 +664,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "The second run failed" }
           if (-not (Select-String -Path second.log -Pattern "Maestro 2.13.0 already installed" -Quiet)) { throw "Maestro was installed again" }
           if (-not (Select-String -Path second.log -Pattern "scrcpy server 5.0.1 already in place" -Quiet)) { throw "The scrcpy server was fetched again" }
+          if (-not (Select-String -Path second.log -Pattern "Installed .*phonebotfarm-desktop\.exe" -Quiet)) { throw "The desktop app wasn't built and installed again" }
           if (-not (Select-String -Path "$env:ProgramData\PhoneBotFarm\phonebotfarm.conf" -Pattern '^PF_EXPECTED="?8"?$' -Quiet)) { throw "Settings were lost" }
           for ($i = 0; $i -lt 30; $i++) { try { Invoke-WebRequest http://localhost:8080/api/session -UseBasicParsing | Out-Null; break } catch { Start-Sleep 1 } }
           Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/login -ContentType application/json -Body (@{ password = "second-$env:PW" } | ConvertTo-Json) | Out-Null
