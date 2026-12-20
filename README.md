@@ -127,6 +127,8 @@ Nothing needs WSL. It sets up:
 
 Options go after the command, for example `-Phones 10 -Yes`: `-Phones N  -AlertUrl URL  -ComputerName pf-host  -NoDashboard  -DashboardPort N  -DashboardPassword PW  -NoMaestro  -NoTailscale  -Yes  -DryRun  -Help`. From a copy of the repo, run `powershell -ExecutionPolicy Bypass -File .\install.ps1`.
 
+There is also a tray app and dashboard window for Windows, [PhoneBotFarm Desktop](desktop/README.md#windows). Build it with `desktop\build-windows.ps1` (the installer doesn't build it yet).
+
 Two Windows extras: Samsung phones need [Samsung's USB driver](https://developer.samsung.com/android-usb-driver), and Windows Update can restart the PC in the middle of a nightly run, so set **Active hours** (or pause updates) in Settings > Windows Update. If your network is set to **Public**, other computers on the LAN can't open the dashboard until you set it to **Private**.
 
 ### Where files go

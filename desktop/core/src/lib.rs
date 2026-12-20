@@ -164,8 +164,255 @@ pub fn update_command_file(installer_url: &str) -> String {
     )
 }
 
+// ---- Windows: the same things, found and done the Windows way (install.ps1 is where the names come from) ----
+
+/// The scheduled task install.ps1 registers to start the dashboard at boot.
+pub const WINDOWS_TASK_NAME: &str = "PhoneBotFarm Dashboard";
+/// Under %ProgramFiles%: the launcher the task runs. It holds the dashboard's `--port`.
+pub const WINDOWS_LAUNCHER_RELATIVE: &str = r"PhoneBotFarm\app\dashboard\run-dashboard.cmd";
+/// Under %ProgramData%: where the launcher appends the dashboard's output.
+pub const WINDOWS_LOG_RELATIVE: &str = r"PhoneBotFarm\logs\dashboard.log";
+pub const DEFAULT_WINDOWS_INSTALLER_URL: &str =
+    "https://raw.githubusercontent.com/migtam628/PhoneBotFarm/main/install.ps1";
+
+fn under(root: &str, relative: &str) -> String {
+    format!("{}\\{relative}", root.trim_end_matches('\\'))
+}
+
+pub fn windows_launcher_path(program_files: &str) -> String {
+    under(program_files, WINDOWS_LAUNCHER_RELATIVE)
+}
+
+pub fn windows_log_path(program_data: &str) -> String {
+    under(program_data, WINDOWS_LOG_RELATIVE)
+}
+
+/// The `--port` in the line of the launcher that starts the dashboard (the one that runs uvicorn), or None.
+pub fn port_from_launcher_cmd(text: &str) -> Option<u16> {
+    let line = text.lines().find(|line| line.contains("uvicorn"))?;
+    let mut words = line.split_whitespace();
+    words.find(|word| *word == "--port")?;
+    let port: u16 = words.next()?.parse().ok()?;
+    (port >= 1).then_some(port)
+}
+
+/// A string safe inside single quotes in PowerShell.
+pub fn powershell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// Standard base64 with padding (RFC 4648), which is all PowerShell's -EncodedCommand needs.
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let block = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        for (i, shift) in [18, 12, 6, 0].into_iter().enumerate() {
+            if i <= chunk.len() {
+                out.push(DIGITS[(block >> shift & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// A script as PowerShell's -EncodedCommand wants it (UTF-16, little-endian, base64), so nothing in it needs
+/// quoting on the way through a command line.
+pub fn encode_powershell_command(script: &str) -> String {
+    let bytes: Vec<u8> = script
+        .encode_utf16()
+        .flat_map(|unit| unit.to_le_bytes())
+        .collect();
+    base64(&bytes)
+}
+
+/// Restarts the dashboard: ends its scheduled task (Task Scheduler ends what the task started too), then starts it.
+pub fn windows_restart_script() -> String {
+    let task = powershell_quote(WINDOWS_TASK_NAME);
+    format!(
+        "Stop-ScheduledTask -TaskName {task} -ErrorAction SilentlyContinue\r\n\
+         Start-Sleep -Seconds 2\r\n\
+         Start-ScheduledTask -TaskName {task}\r\n"
+    )
+}
+
+/// What the elevated window runs to set up or update: the same one-line installer, then waits for a key.
+pub fn windows_update_script(installer_url: &str) -> String {
+    format!(
+        "Write-Host 'PhoneBotFarm setup. It will ask before it changes anything.'\r\n\
+         Write-Host ''\r\n\
+         & ([scriptblock]::Create((irm {})))\r\n\
+         Write-Host ''\r\n\
+         Read-Host 'Press Enter to close this window'\r\n",
+        powershell_quote(installer_url)
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElevatedWindow {
+    Hidden,
+    Shown,
+}
+
+/// A PowerShell command that runs `script` in a second PowerShell as administrator. Windows asks the person to allow
+/// it in its own prompt, as macOS asks for the password. The installer's window is shown so its progress can be read.
+pub fn elevated_powershell(script: &str, window: ElevatedWindow) -> String {
+    let hidden = if window == ElevatedWindow::Hidden {
+        " -WindowStyle Hidden"
+    } else {
+        ""
+    };
+    format!(
+        "$ErrorActionPreference = 'Stop'; Start-Process -FilePath powershell.exe -Verb RunAs{hidden} \
+         -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand','{}'",
+        encode_powershell_command(script)
+    )
+}
+
+/// PowerShell's message when the person says no to Windows's permission prompt. That is not a failure to report.
+pub fn permission_prompt_was_cancelled(error_text: &str) -> bool {
+    error_text.to_lowercase().contains("canceled by the user")
+}
+
 #[cfg(test)]
 mod tests {
+    // ---- Windows ----
+
+    #[test]
+    fn reads_the_port_from_the_windows_launcher() {
+        let launcher = "@echo off\r\n\
+rem Started at boot by the 'PhoneBotFarm Dashboard' scheduled task, on --port 1234 of nothing.\r\n\
+cd /d \"C:\\ProgramData\\PhoneBotFarm\\state\"\r\n\
+\"C:\\Python312\\python.exe\" -P -m uvicorn app.main:app --app-dir \"C:\\Program Files\\PhoneBotFarm\\app\\dashboard\\server\" --host 0.0.0.0 --port 9090 --no-server-header --log-level warning >> \"C:\\ProgramData\\PhoneBotFarm\\logs\\dashboard.log\" 2>&1\r\n";
+        assert_eq!(port_from_launcher_cmd(launcher), Some(9090));
+        assert_eq!(
+            port_from_launcher_cmd("python -m uvicorn app.main:app --port 8080"),
+            Some(8080),
+            "no line ending needed"
+        );
+    }
+
+    #[test]
+    fn a_windows_launcher_without_a_usable_port_gives_none() {
+        for text in [
+            "",
+            "@echo off\r\nrem --port 9090 is only a remark\r\n",
+            "python -m uvicorn app.main:app --host 0.0.0.0",
+            "python -m uvicorn app.main:app --port",
+            "python -m uvicorn app.main:app --port 0",
+            "python -m uvicorn app.main:app --port 65536",
+            "python -m uvicorn app.main:app --port eighty",
+        ] {
+            assert_eq!(port_from_launcher_cmd(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_windows_paths_sit_under_program_files_and_program_data() {
+        assert_eq!(
+            windows_launcher_path(r"C:\Program Files"),
+            r"C:\Program Files\PhoneBotFarm\app\dashboard\run-dashboard.cmd"
+        );
+        assert_eq!(
+            windows_launcher_path(r"C:\Program Files\"),
+            r"C:\Program Files\PhoneBotFarm\app\dashboard\run-dashboard.cmd",
+            "a trailing backslash does not double up"
+        );
+        assert_eq!(
+            windows_log_path(r"C:\ProgramData"),
+            r"C:\ProgramData\PhoneBotFarm\logs\dashboard.log"
+        );
+    }
+
+    #[test]
+    fn quoting_for_powershell() {
+        assert_eq!(powershell_quote("it's"), "'it''s'");
+        assert_eq!(powershell_quote("a b"), "'a b'");
+    }
+
+    #[test]
+    fn base64_matches_the_published_examples() {
+        // RFC 4648 section 10
+        for (plain, coded) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64(plain.as_bytes()), coded);
+        }
+    }
+
+    #[test]
+    fn a_powershell_command_is_sent_as_utf16_base64() {
+        // PowerShell's -EncodedCommand is UTF-16LE: "A" is 41 00 and "x" is 78 00.
+        assert_eq!(encode_powershell_command("A"), "QQA=");
+        assert_eq!(encode_powershell_command("x"), "eAA=");
+        // outside the basic plane takes two UTF-16 units
+        assert_eq!(encode_powershell_command("\u{1F4F1}"), "Pdjx3A==");
+    }
+
+    #[test]
+    fn the_windows_restart_stops_and_starts_the_dashboards_scheduled_task() {
+        let script = windows_restart_script();
+        assert!(script.contains(&format!(
+            "Stop-ScheduledTask -TaskName '{WINDOWS_TASK_NAME}'"
+        )));
+        assert!(script.contains(&format!(
+            "Start-ScheduledTask -TaskName '{WINDOWS_TASK_NAME}'"
+        )));
+        let stop = script.find("Stop-ScheduledTask").unwrap();
+        let start = script.find("Start-ScheduledTask").unwrap();
+        assert!(stop < start, "stop first, then start");
+    }
+
+    #[test]
+    fn the_windows_update_runs_the_installer_from_the_given_address_quoted_and_waits_for_a_key() {
+        let script = windows_update_script("https://example.com/i'nstall.ps1");
+        assert!(script.contains("irm 'https://example.com/i''nstall.ps1'"));
+        assert!(script.contains("[scriptblock]::Create("));
+        assert!(
+            script
+                .trim_end()
+                .ends_with("Read-Host 'Press Enter to close this window'"),
+            "the window stays open so the result can be read"
+        );
+    }
+
+    #[test]
+    fn the_elevated_launcher_asks_windows_for_administrator_rights() {
+        let hidden = elevated_powershell("x", ElevatedWindow::Hidden);
+        assert!(hidden.contains("-Verb RunAs"));
+        assert!(hidden.contains("-WindowStyle Hidden"));
+        assert!(hidden.contains("'-EncodedCommand','eAA='"));
+        assert!(hidden.contains("'-NoProfile'"));
+        let shown = elevated_powershell("x", ElevatedWindow::Shown);
+        assert!(shown.contains("-Verb RunAs"));
+        assert!(
+            !shown.contains("-WindowStyle"),
+            "the installer's progress is meant to be seen"
+        );
+        assert!(shown.contains("'-ExecutionPolicy','Bypass'"));
+    }
+
+    #[test]
+    fn cancelling_the_windows_permission_prompt_is_not_an_error() {
+        assert!(permission_prompt_was_cancelled(
+            "Start-Process : This command cannot be run due to the error: The operation was canceled by the user."
+        ));
+        assert!(permission_prompt_was_cancelled(
+            "... was CANCELED by the user"
+        ));
+        assert!(!permission_prompt_was_cancelled("Access is denied"));
+    }
+
     use super::*;
     use std::net::TcpListener;
     use std::thread;

@@ -89,7 +89,7 @@ jobs:
         shell: pwsh
         run: |
           $bad = 0
-          foreach ($f in "install.ps1", "windows/pf-view.ps1") {
+          foreach ($f in "install.ps1", "windows/pf-view.ps1", "desktop/build-windows.ps1") {
             $errs = $null
             [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$errs) | Out-Null
             if ($errs) { $errs | ForEach-Object { Write-Host "::error file=$f,line=$($_.Extent.StartLineNumber)::$($_.Message)" }; $bad++ }
@@ -164,6 +164,77 @@ jobs:
           kill -0 "$app" || { cat app.log; exit 1; }
           grep -q 'GET /api/session' dashboard-requests.log || { echo "the app never asked the dashboard"; cat app.log; exit 1; }
           cat app.log
+
+  desktop-windows:
+    name: Desktop app builds (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - name: An installer address that is not https is refused before anything is built
+        shell: pwsh
+        run: |
+          $bad = Join-Path $env:RUNNER_TEMP "bad"
+          powershell -NoProfile -ExecutionPolicy Bypass -File desktop\build-windows.ps1 -OutDir $bad -NoShortcut -InstallerUrl http://example.com/install.ps1
+          if ($LASTEXITCODE -eq 0) { Write-Host "an http address was accepted"; exit 1 }
+          if (Test-Path $bad) { Write-Host "something was installed anyway"; exit 1 }
+          exit 0
+      - name: Build PhoneBotFarm Desktop with the script people run, in Windows PowerShell 5.1 as on a PC
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File desktop\build-windows.ps1 -OutDir (Join-Path $env:RUNNER_TEMP "apps") -StartMenuDir (Join-Path $env:RUNNER_TEMP "startmenu") -InstallerUrl https://example.com/win-install.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: The build happened in a copy, so the folder it was started from is untouched
+        run: |
+          $changed = git status --porcelain
+          if ($changed) { Write-Host $changed; exit 1 }
+      - name: It is a window program (no console behind the tray icon), carries its installer address, and has a Start menu shortcut
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:RUNNER_TEMP "apps\phonebotfarm-desktop.exe"
+          @'
+          import struct, sys
+          data = open(sys.argv[1], "rb").read()
+          pe = struct.unpack_from("<I", data, 0x3C)[0]
+          assert data[pe:pe + 4] == b"PE\0\0", "not a Windows program"
+          subsystem = struct.unpack_from("<H", data, pe + 24 + 68)[0]
+          assert subsystem == 2, f"subsystem {subsystem}: a console program would open a black window behind the tray icon"
+          assert b"https://example.com/win-install.ps1" in data, "the installer address was not built in"
+          print("window program, installer address built in,", len(data) // 1024, "KB")
+          '@ | Set-Content -Path check_exe.py -Encoding ascii
+          python check_exe.py $exe
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $env:RUNNER_TEMP "startmenu\PhoneBotFarm Desktop.lnk"))
+          if ($link.TargetPath -ne $exe) { Write-Host "the shortcut points at $($link.TargetPath)"; exit 1 }
+          Write-Host "shortcut ok: $($link.TargetPath)"
+      - name: The app starts, stays up, and asks the dashboard on this computer whether it is running
+        shell: pwsh
+        run: |
+          @'
+          import http.server, sys
+          class H(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  sys.stderr.write("GET " + self.path + "\n"); sys.stderr.flush()
+                  self.send_response(200 if self.path == "/api/session" else 404)
+                  self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", "2"); self.end_headers()
+                  self.wfile.write(b"{}")
+              def log_message(self, *a): pass
+          http.server.HTTPServer(("127.0.0.1", 8080), H).serve_forever()
+          '@ | Set-Content -Path fake_dashboard.py -Encoding ascii
+          $dash = Start-Process python -ArgumentList "fake_dashboard.py" -PassThru -RedirectStandardError dashboard-requests.log -RedirectStandardOutput dashboard-out.log
+          Start-Sleep -Seconds 1
+          $app = Start-Process (Join-Path $env:RUNNER_TEMP "apps\phonebotfarm-desktop.exe") -PassThru -RedirectStandardOutput app.log -RedirectStandardError app-err.log
+          try {
+            Start-Sleep -Seconds 9
+            if ($app.HasExited) { Write-Host "the app exited with code $($app.ExitCode)"; Get-Content app.log, app-err.log; exit 1 }
+            if (-not (Select-String -Path dashboard-requests.log -Pattern 'GET /api/session' -Quiet)) {
+              Write-Host "the app never asked the dashboard"; Get-Content app.log, app-err.log; exit 1
+            }
+            Write-Host "the app is up and asked the dashboard"
+          } finally {
+            Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+            Stop-Process -Id $dash.Id -Force -ErrorAction SilentlyContinue
+          }
 
   install:
     name: Real install on Ubuntu 24.04
