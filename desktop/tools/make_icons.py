@@ -2,7 +2,8 @@
 
     python3 desktop/tools/make_icons.py OUT_DIR
 
-The menu-bar icons are black on transparent (macOS tints them to suit the menu bar). The app icon is turned into the
+The menu-bar icons are black on transparent (macOS tints them to suit the menu bar); the -win ones are coloured for
+the Windows taskbar. The app icon is turned into the
 .icns/.ico/.png set with: npx @tauri-apps/cli icon OUT_DIR/app-icon.png
 """
 import sys
@@ -21,16 +22,24 @@ def phone(draw: ImageDraw.ImageDraw, box, width, fill):
     draw.line([(cx - (x1 - x0) * 0.14, cy), (cx + (x1 - x0) * 0.14, cy)], fill=fill, width=width)
 
 
-def tray(path: Path, crossed: bool):
+def tray(path: Path, crossed: bool, ink=(0, 0, 0, 255), bold=False):
     size = 44 * SCALE
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    phone(d, (12 * SCALE, 5 * SCALE, 32 * SCALE, 39 * SCALE), 3 * SCALE, (0, 0, 0, 255))
+    # the Windows pictures are shown at 16 px, so they are bigger and heavier than the menu-bar ones
+    box = (9, 2, 35, 42) if bold else (12, 5, 32, 39)
+    stroke = 5 if bold else 3
+    phone(d, tuple(v * SCALE for v in box), stroke * SCALE, ink)
     if crossed:
         # a gap in the outline along the slash, then the slash
-        d.line([(6 * SCALE, 40 * SCALE), (38 * SCALE, 4 * SCALE)], fill=(0, 0, 0, 0), width=8 * SCALE)
-        d.line([(6 * SCALE, 40 * SCALE), (38 * SCALE, 4 * SCALE)], fill=(0, 0, 0, 255), width=3 * SCALE)
+        d.line([(6 * SCALE, 40 * SCALE), (38 * SCALE, 4 * SCALE)], fill=(0, 0, 0, 0), width=(stroke + 5) * SCALE)
+        d.line([(6 * SCALE, 40 * SCALE), (38 * SCALE, 4 * SCALE)], fill=ink, width=stroke * SCALE)
     img.resize((44, 44), Image.LANCZOS).save(path)
+
+
+# Windows does not tint tray pictures, so black would vanish on a dark taskbar. These mid-tone colours show on both.
+WINDOWS_RUNNING = (47, 158, 111, 255)  # green: the dashboard is up
+WINDOWS_DOWN = (217, 83, 79, 255)  # red: it is not
 
 
 def app_icon(path: Path):
@@ -62,5 +71,7 @@ if __name__ == "__main__":
     out.mkdir(parents=True, exist_ok=True)
     tray(out / "tray-running.png", crossed=False)
     tray(out / "tray-down.png", crossed=True)
+    tray(out / "tray-running-win.png", crossed=False, ink=WINDOWS_RUNNING, bold=True)
+    tray(out / "tray-down-win.png", crossed=True, ink=WINDOWS_DOWN, bold=True)
     app_icon(out / "app-icon.png")
     print("wrote", ", ".join(sorted(p.name for p in out.iterdir())))

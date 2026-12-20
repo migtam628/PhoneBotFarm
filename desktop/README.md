@@ -1,8 +1,8 @@
 # PhoneBotFarm Desktop
 
-A tray (menu-bar) app and a window for the lab dashboard, built with [Tauri](https://tauri.app). This is a first
-version for the Mac. It sits next to the Swift menu-bar app in `mac/app`, which the installer still builds; nothing
-else changes when you try this one.
+A tray (menu-bar) app and a window for the lab dashboard, built with [Tauri](https://tauri.app). It runs on the Mac
+and on Windows. On the Mac it sits next to the Swift menu-bar app in `mac/app`, which the installer still builds;
+nothing else changes when you try this one. The Windows version is [described below](#windows).
 
 What it does, the same as the Swift app:
 
@@ -53,6 +53,35 @@ engine works inside the app's window; otherwise the page falls back to the compa
 
 Then try **Full screen** from the menu-bar icon (or the green button on the window): the sidebar should go away, the Wall should fill the window, and the bar at the top should slide away after 3 seconds. Open a phone (click a tile): the Focus view then has a solid bar at the top that stays, the phone at the full height of the window, a narrow column of controls, and every other phone live beside it. Ctrl+Alt+1, +2, +F, +[ and +] switch views, the full-screen layout and phones (Control, not Command, and Option). If the layout does not turn on by itself when the green button makes the window full screen, say so: the page decides by comparing the window to the screen.
 
+## Windows
+
+The same app runs on a Windows PC that hosts the lab (the one set up with `install.ps1`): a coloured phone icon in the notification area
+(green when the dashboard is running, red with a slash when it is not), and the same menu: **Open dashboard**, **Full screen**,
+**Restart dashboard…**, **Show log**, **Update PhoneBotFarm…** and **Quit**. It reads the port from the installer's launcher script
+(`C:\Program Files\PhoneBotFarm\app\dashboard\run-dashboard.cmd`) and shows the log at `C:\ProgramData\PhoneBotFarm\logs\dashboard.log`.
+
+- **Restart dashboard…** and **Update PhoneBotFarm…** ask Windows for administrator rights in its own prompt (saying no does nothing).
+  Restart stops and starts the **PhoneBotFarm Dashboard** scheduled task; Update opens an administrator PowerShell window that runs the one-line installer from the README.
+- The window uses Microsoft Edge WebView2, which comes with Windows 11 and with current Windows 10. If it is missing, the app says the window didn't open; get it from
+  <https://go.microsoft.com/fwlink/p/?LinkId=2124703>.
+- Closing the window leaves the app in the notification area, like the Mac app. If the icon is hidden, it is under the ^ arrow.
+
+To build it, install Rust (`winget install Rustlang.Rustup`) and Microsoft's C++ build tools
+(`winget install Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"`; several GB),
+then from a copy of this repository:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File desktop\build-windows.ps1      # first build: several minutes
+```
+
+Run as administrator it installs to `C:\Program Files\PhoneBotFarm Desktop` with a Start menu shortcut for everyone; run as an ordinary user it installs to
+`%LOCALAPPDATA%\Programs\PhoneBotFarm Desktop` and that user's Start menu. `-Start` opens it when it is done. The build happens in a copy of the sources under
+`%LOCALAPPDATA%\PhoneBotFarm-desktop-build`, so it also works from the installer's copy in Program Files. The Windows installer (`install.ps1`) does not build this app yet.
+
+The Windows menu is checked in CI the way the Mac one is: the app is built with this script on a Windows runner, started against a stand-in dashboard, and must stay up and ask it
+whether it is running. What CI cannot do is click the menu or answer the Windows permission prompt, so **Restart dashboard…** and **Update PhoneBotFarm…** have only been
+checked as far as the scripts they run; try them once on a real PC.
+
 ## Layout
 
 | Folder | What is in it |
@@ -60,8 +89,9 @@ Then try **Full screen** from the menu-bar icon (or the green button on the wind
 | `core/` | The logic, with no windows in it: reading the port, deciding the state, the menu, the restart and update scripts. Rust tests run on Linux, macOS and Windows. |
 | `src-tauri/` | The app: tray icon, menu, window, and the five-second look at the dashboard. |
 | `ui/` | A placeholder page the Tauri bundler needs. The app's window shows the dashboard instead. |
-| `tools/make_icons.py` | Draws the icons (`src-tauri/icons`). |
+| `tools/make_icons.py` | Draws the icons (`src-tauri/icons`): black menu-bar templates for the Mac, coloured ones (`-win`) for the Windows notification area. |
 | `build-mac.sh` | Builds and signs the `.app` on a Mac. CI runs this same script. |
+| `build-windows.ps1` | Builds the `.exe` on a Windows PC and adds the Start menu shortcut. CI runs this same script. |
 
 ```bash
 cd desktop && cargo test -p phonebotfarm-core      # the logic's tests, on any computer
@@ -69,6 +99,7 @@ cd desktop && cargo test -p phonebotfarm-core      # the logic's tests, on any c
 
 ## Not done yet
 
-- Windows and Linux builds (the logic is tested there; the tray, restart and update parts are Mac-only for now)
+- A Linux build (the logic is tested there; the tray, restart and update parts are Mac and Windows only for now)
+- Building the Windows app from `install.ps1` (today it is a separate command, above)
 - Pointing the app at another host (for example the lab computer from your laptop, over Tailscale)
 - Launch at login, an auto-updater, and a downloadable build (that would be a published GitHub Release)

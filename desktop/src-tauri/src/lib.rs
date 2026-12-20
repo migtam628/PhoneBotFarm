@@ -14,12 +14,25 @@ use tauri::{AppHandle, Manager, RunEvent, Wry};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
+// The macOS pictures are black on transparent, which macOS tints to suit the menu bar. A Windows taskbar is dark or
+// light and does no tinting, so Windows gets pictures in a colour that shows on both.
+#[cfg(not(target_os = "windows"))]
 const TRAY_RUNNING: &[u8] = include_bytes!("../icons/tray-running.png");
+#[cfg(not(target_os = "windows"))]
 const TRAY_DOWN: &[u8] = include_bytes!("../icons/tray-down.png");
+#[cfg(target_os = "windows")]
+const TRAY_RUNNING: &[u8] = include_bytes!("../icons/tray-running-win.png");
+#[cfg(target_os = "windows")]
+const TRAY_DOWN: &[u8] = include_bytes!("../icons/tray-down-win.png");
 #[cfg(target_os = "macos")]
 const INSTALLER_URL: &str = match option_env!("PF_INSTALLER_URL") {
     Some(url) => url,
     None => pf::DEFAULT_INSTALLER_URL,
+};
+#[cfg(target_os = "windows")]
+const INSTALLER_URL: &str = match option_env!("PF_WINDOWS_INSTALLER_URL") {
+    Some(url) => url,
+    None => pf::DEFAULT_WINDOWS_INSTALLER_URL,
 };
 const POLL_EVERY: Duration = Duration::from_secs(5);
 
@@ -46,8 +59,21 @@ fn read_state() -> pf::DashboardState {
         ),
         Err(_) => (false, pf::DEFAULT_PORT),
     };
-    // Other systems have no launchd definition to read yet, so they look at the default port.
-    #[cfg(not(target_os = "macos"))]
+    // On Windows the installer's launcher script (the one the scheduled task runs) holds the port.
+    #[cfg(target_os = "windows")]
+    let (installed, port) = match std::env::var("ProgramFiles")
+        .ok()
+        .map(|dir| pf::windows_launcher_path(&dir))
+        .and_then(|path| std::fs::read_to_string(path).ok())
+    {
+        Some(text) => (
+            true,
+            pf::port_from_launcher_cmd(&text).unwrap_or(pf::DEFAULT_PORT),
+        ),
+        None => (false, pf::DEFAULT_PORT),
+    };
+    // Other systems have no installer definition to read yet, so they look at the default port.
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let (installed, port) = (true, pf::DEFAULT_PORT);
     pf::classify(
         installed,
@@ -56,9 +82,20 @@ fn read_state() -> pf::DashboardState {
     )
 }
 
+/// Where the dashboard's output goes on this computer.
+fn log_path() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    return std::env::var("ProgramData")
+        .ok()
+        .map(|dir| pf::windows_log_path(&dir));
+    #[cfg(not(target_os = "windows"))]
+    return Some(pf::DASHBOARD_LOG_PATH.to_string());
+}
+
 fn apply(app: &AppHandle, rows: &Rows, tray: &TrayIcon<Wry>, state: pf::DashboardState) {
     let model = pf::menu_model(state);
-    let can_manage = cfg!(target_os = "macos"); // restarting and updating are done with macOS tools
+    // restarting and updating are done with macOS tools (osascript, Terminal) or Windows ones (PowerShell)
+    let can_manage = cfg!(any(target_os = "macos", target_os = "windows"));
     let _ = rows.status.set_text(&model.status);
     let _ = rows.open.set_enabled(model.can_open);
     let _ = rows.full_screen.set_enabled(model.full_screen_enabled);
@@ -68,7 +105,7 @@ fn apply(app: &AppHandle, rows: &Rows, tray: &TrayIcon<Wry>, state: pf::Dashboar
     let _ = rows.setup.set_text(model.setup_title);
     let _ = rows
         .log
-        .set_enabled(std::path::Path::new(pf::DASHBOARD_LOG_PATH).exists());
+        .set_enabled(log_path().is_some_and(|path| std::path::Path::new(&path).exists()));
     let bytes = if model.icon == pf::Icon::Running {
         TRAY_RUNNING
     } else {
@@ -207,6 +244,60 @@ fn set_up_or_update(app: &AppHandle) {
     }
 }
 
+/// Runs a script as administrator through PowerShell. Windows asks for permission in its own prompt, as macOS asks for
+/// the password; saying no is not an error.
+#[cfg(target_os = "windows")]
+fn run_as_administrator(
+    app: AppHandle,
+    script: String,
+    window: pf::ElevatedWindow,
+    failed: &'static str,
+) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::thread::spawn(move || {
+        let shell = std::env::var("SystemRoot")
+            .map(|root| format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe"))
+            .unwrap_or_else(|_| "powershell.exe".into());
+        let outcome = std::process::Command::new(shell)
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(pf::elevated_powershell(&script, window))
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        match outcome {
+            Ok(done) if done.status.success() => {}
+            Ok(done) => {
+                let text = String::from_utf8_lossy(&done.stderr).to_string();
+                if !pf::permission_prompt_was_cancelled(&text) {
+                    alert(&app, failed, &text);
+                }
+            }
+            Err(error) => alert(&app, failed, &error.to_string()),
+        }
+    });
+}
+
+#[cfg(target_os = "windows")]
+fn restart_dashboard(app: AppHandle) {
+    run_as_administrator(
+        app,
+        pf::windows_restart_script(),
+        pf::ElevatedWindow::Hidden,
+        "The dashboard didn't restart",
+    );
+}
+
+/// Runs the one-line installer in an administrator PowerShell window, where it can show its progress.
+#[cfg(target_os = "windows")]
+fn set_up_or_update(app: &AppHandle) {
+    run_as_administrator(
+        app.clone(),
+        pf::windows_update_script(INSTALLER_URL),
+        pf::ElevatedWindow::Shown,
+        "Couldn't start the setup",
+    );
+}
+
 pub fn run() {
     let shared = Arc::new(Shared {
         state: Mutex::new(pf::DashboardState::NotSetUp),
@@ -282,12 +373,14 @@ pub fn run() {
                             label_full_screen(app, &rows_for_menu);
                         }
                     }
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "macos", target_os = "windows"))]
                     "restart" => restart_dashboard(app.clone()),
                     "log" => {
-                        let _ = app.opener().open_path(pf::DASHBOARD_LOG_PATH, None::<&str>);
+                        if let Some(path) = log_path() {
+                            let _ = app.opener().open_path(path, None::<&str>);
+                        }
                     }
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "macos", target_os = "windows"))]
                     "setup" => set_up_or_update(app),
                     "quit" => app.exit(0),
                     _ => {}

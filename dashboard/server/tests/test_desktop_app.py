@@ -21,6 +21,7 @@ DESKTOP = REPO / "desktop"
 TAURI = DESKTOP / "src-tauri"
 CORE = (DESKTOP / "core" / "src" / "lib.rs").read_text(encoding="utf-8")
 INSTALLER = (REPO / "install-mac.sh").read_text(encoding="utf-8")
+WINDOWS_INSTALLER = (REPO / "install.ps1").read_text(encoding="utf-8")
 CONF = json.loads((TAURI / "tauri.conf.json").read_text(encoding="utf-8"))
 
 if sys.version_info >= (3, 11):
@@ -31,7 +32,7 @@ else:  # pragma: no cover
 
 def rust_const(name: str) -> str:
     # rustfmt may put the value on the next line, so allow whitespace (including a line break) after the =
-    m = re.search(rf'^pub const {name}: [&\w]+ =\s*"?([^";]*)"?;$', CORE, re.M)
+    m = re.search(rf'^pub const {name}: [&\w]+ =\s*r?"?([^";]*)"?;$', CORE, re.M)
     assert m, f"core/src/lib.rs has no `pub const {name}`"
     return m.group(1)
 
@@ -113,6 +114,80 @@ def test_the_window_files_the_bundle_needs_exist():
     assert (DESKTOP / CONF["build"]["frontendDist"].removeprefix("../") / "index.html").is_file()
     assert (DESKTOP / "Cargo.lock").is_file(), "builds use --locked, so the lock file must be committed"
 
+
+
+# ---- Windows: the app finds what install.ps1 sets up, the way it finds what install-mac.sh sets up ----
+
+def ps_assign(name: str) -> str:
+    m = re.search(rf'^\s*\${name} = (.*)$', WINDOWS_INSTALLER, re.M)
+    assert m, f'install.ps1 has no ${name} = ...'
+    return m.group(1).strip()
+
+
+def test_the_windows_app_looks_where_install_ps1_puts_things():
+    assert rust_const("WINDOWS_TASK_NAME") == ps_assign("TaskName").strip('"')
+    # the launcher: %ProgramFiles%\PhoneBotFarm\app\dashboard\run-dashboard.cmd
+    assert ps_assign("ProgDir") == 'Join-Path $env:ProgramFiles "PhoneBotFarm"'
+    assert ps_assign("AppDir") == 'Join-Path $ProgDir "app"'
+    assert ps_assign("dash") == 'Join-Path $AppDir "dashboard"'
+    assert 'Save-Text (Join-Path $dash "run-dashboard.cmd")' in WINDOWS_INSTALLER
+    assert rust_const("WINDOWS_LAUNCHER_RELATIVE") == r"PhoneBotFarm\app\dashboard\run-dashboard.cmd"
+    # the log: %ProgramData%\PhoneBotFarm\logs\dashboard.log
+    assert ps_assign("DataDir") == 'Join-Path $env:ProgramData "PhoneBotFarm"'
+    assert ps_assign("LogDir") == 'Join-Path $DataDir "logs"'
+    assert ps_assign("logFile") == 'Join-Path $LogDir "dashboard.log"'
+    assert rust_const("WINDOWS_LOG_RELATIVE") == r"PhoneBotFarm\logs\dashboard.log"
+    assert re.search(rf"^\s*\[int\]\$DashboardPort = {rust_const('DEFAULT_PORT')},?$", WINDOWS_INSTALLER, re.M), \
+        "the app's default port is not install.ps1's"
+
+
+def test_the_windows_launcher_has_one_uvicorn_line_and_that_line_has_the_port():
+    """The app reads the port from the launcher's only line that runs uvicorn."""
+    start = WINDOWS_INSTALLER.index('Save-Text (Join-Path $dash "run-dashboard.cmd")')
+    block = WINDOWS_INSTALLER[start: WINDOWS_INSTALLER.index("-join", start)]
+    uvicorn_lines = [line for line in block.splitlines() if "uvicorn" in line]
+    assert len(uvicorn_lines) == 1, uvicorn_lines
+    assert re.search(r"uvicorn app\.main:app .*--port \$DashboardPort\b", uvicorn_lines[0])
+
+
+def test_the_windows_update_downloads_the_installer_this_repo_publishes():
+    url = rust_const("DEFAULT_WINDOWS_INSTALLER_URL")
+    assert url == "https://raw.githubusercontent.com/migtam628/PhoneBotFarm/main/install.ps1"
+    assert (REPO / Path(url).name).is_file()
+    assert url in (REPO / "README.md").read_text(encoding="utf-8"), "the README's one-liner and the app's must be the same file"
+
+
+def test_the_windows_tray_pictures_are_coloured_not_templates():
+    """macOS tints black pictures to suit the menu bar. A Windows taskbar does not, so black would vanish on a dark one."""
+    for name in ("tray-running-win.png", "tray-down-win.png"):
+        width, height, color_type = _png_header(TAURI / "icons" / name)
+        assert (width, height) == (44, 44), name
+        assert color_type == 6, f"{name} needs an alpha channel"
+    assert (TAURI / "icons" / "tray-running-win.png").read_bytes() != (TAURI / "icons" / "tray-running.png").read_bytes()
+    assert (TAURI / "icons" / "tray-down-win.png").read_bytes() != (TAURI / "icons" / "tray-down.png").read_bytes()
+    lib = (TAURI / "src" / "lib.rs").read_text(encoding="utf-8")
+    assert "tray-running-win.png" in lib and "tray-down-win.png" in lib
+
+
+def test_the_windows_build_script_matches_the_app_and_builds_in_a_copy():
+    script = (DESKTOP / "build-windows.ps1").read_text(encoding="utf-8")
+    script.encode("ascii")  # Windows PowerShell 5.1 reads a script with no byte-order mark as ANSI
+    assert f'$Name = "{CONF["productName"]}"' in script
+    package = (TAURI / "Cargo.toml").read_text(encoding="utf-8")
+    exe = re.search(r'^name = "([^"]+)"', package, re.M).group(1)
+    assert f'$Exe = "{exe}.exe"' in script
+    assert re.search(r"^robocopy \$Here \$work /MIR /XD target gen ", script, re.M), "it copies the sources first"
+    assert re.search(r"^\s*Push-Location \$work$", script, re.M), "and builds there, not where it was started"
+    assert '"--locked"' in script and '"custom-protocol"' in script
+    assert "'^https://'" in script, "an installer address that is not https is refused"
+    assert "PF_WINDOWS_INSTALLER_URL" in script
+    lib = (TAURI / "src" / "lib.rs").read_text(encoding="utf-8")
+    assert 'option_env!("PF_WINDOWS_INSTALLER_URL")' in lib
+
+
+def test_the_window_app_is_a_gui_program_on_windows():
+    main = (TAURI / "src" / "main.rs").read_text(encoding="utf-8")
+    assert 'windows_subsystem = "windows"' in main, "a console window would open behind the tray icon"
 
 
 def test_the_build_script_builds_in_a_copy_it_can_write_to():
