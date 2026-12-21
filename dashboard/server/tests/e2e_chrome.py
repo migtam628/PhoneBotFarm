@@ -483,6 +483,41 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
                 until(lambda: menu.count() == 0, "Escape to close the menu", 3, 0.1)
             check("the wall's Gestures menu sends a swipe to every ticked phone and says so", wall_gestures_menu_sends_to_the_ticked_phones)
 
+            def wall_repeat_plays_again_every_few_seconds_until_stopped():
+                page.goto(base + "/screen")
+                page.evaluate("sessionStorage.removeItem('pf-sync-unticked')")
+                page.reload()
+                until(lambda: page.locator("[data-live-serial]").count() == 4, "the wall tiles", 15, 0.3)
+                page.get_by_role("button", name="Gestures").click()
+                menu = page.get_by_role("dialog", name="Gestures")
+                menu.wait_for(timeout=5000)
+                assert "Repeats on 4 ticked phones." in menu.inner_text(), menu.inner_text()
+                menu.get_by_label("Seconds between repeats").fill("4")
+                assert menu.get_by_role("button", name="Start repeating").is_disabled(), "4 seconds is under the minimum"
+                assert "Pick between 5 and 3600 seconds." in menu.inner_text()
+                menu.get_by_label("Seconds between repeats").fill("5")
+                menu.get_by_label("Gesture to repeat").select_option(label="Swipe up")
+                before = {s: len(ctl(s)) for s in PHONES.values()}
+                menu.get_by_role("button", name="Start repeating").click()
+                page.get_by_text("Swipe up every 5 seconds on 4 phones.").wait_for(timeout=10000)
+                running = menu.get_by_role("list", name="Running repeats")
+                running.wait_for(timeout=5000)
+                assert "Swipe up every 5 seconds on 4 phones" in running.inner_text(), running.inner_text()
+                # the first swipe is at once, the next one about 5 seconds later: two on every phone
+                until(lambda: all(sum(m["type"] == "touch" and m["action"] == 1 for m in ctl(s)[before[s]:]) >= 2 for s in PHONES.values()),
+                      "two swipes, finger up, on every phone", 40)
+                until(lambda: "done on 4 of 4 phones" in running.inner_text(), "the list to say what the last run did", 10, 0.3)
+                page.get_by_role("button", name="Gestures (1 repeating)").wait_for(timeout=5000)
+                menu.get_by_role("button", name="Stop Swipe up every 5 seconds on 4 phones").click()
+                page.get_by_text("Stopped Swipe up every 5 seconds.").wait_for(timeout=10000)
+                until(lambda: menu.get_by_role("list", name="Running repeats").count() == 0, "the repeat to leave the list", 5, 0.2)
+                time.sleep(1.0)                                                   # a swipe that was playing when Stop was pressed lets go
+                after = {s: len(ctl(s)) for s in PHONES.values()}
+                time.sleep(6.5)                                                   # longer than one interval
+                assert all(len(ctl(s)) == after[s] for s in PHONES.values()), "a phone was swiped after the repeat was stopped"
+                page.keyboard.press("Escape")
+            check("the wall's Gestures menu repeats a swipe every few seconds on the ticked phones, refuses too short a gap, and Stop ends it", wall_repeat_plays_again_every_few_seconds_until_stopped)
+
             def wall_tile_opens_focus_and_switch_goes_back():
                 page.get_by_role("button", name="Open PF-02's screen").click()
                 page.wait_for_url(f"**/screen/{P2}", timeout=10000)
@@ -728,6 +763,16 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
                         assert t[0]["action"] == 0 and len(t) >= 6 and t[0]["y"] > t[-1]["y"], f"{s}: not a swipe up: {t[:2]}"
                     time.sleep(1.0)
                     assert len(ctl(P3)) == before[P3], "the sideways phone received a swipe"
+                    # a repeat from the rail goes to the open phone and the ticked ones, each on its own screen, until stopped
+                    assert "Repeats on this phone and 3 ticked phones." in rail.inner_text(), rail.inner_text()
+                    before = len(ctl(P1))
+                    rail.get_by_label("Seconds between repeats").fill("5")
+                    rail.get_by_role("button", name="Start repeating").click()
+                    page.get_by_text("Swipe up every 5 seconds on 4 phones.").wait_for(timeout=10000)
+                    until(lambda: sum(m["type"] == "touch" and m["action"] == 1 for m in ctl(P1)[before:]) >= 1, "the repeat's first swipe on the open phone", 15)
+                    rail.get_by_role("button", name="Stop Swipe up every 5 seconds on 4 phones").click()
+                    page.get_by_text("Stopped Swipe up every 5 seconds.").wait_for(timeout=10000)
+                    until(lambda: rail.get_by_role("list", name="Running repeats").count() == 0, "the repeat to leave the rail's list", 5, 0.2)
                     before = len(ctl(P1))
                     rail.get_by_label("Text to send to the phone").fill("hello")
                     rail.get_by_role("button", name="Send").click()

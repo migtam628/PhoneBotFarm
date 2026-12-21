@@ -2,8 +2,10 @@ import { useState } from "react";
 import type { Phone } from "../api";
 import { describeFrames, describeVideo, type StreamStats } from "../stream/player";
 import { gestureTarget } from "../gestures";
+import { repeatTargets, repeatWho } from "../repeats";
 import DiagnosticsButton from "./DiagnosticsButton";
 import GestureButtons from "./GestureButtons";
+import RepeatPanel, { useRepeats } from "./RepeatPanel";
 import { Tape } from "./ui";
 
 /** Android key codes for the buttons on the rail. */
@@ -67,6 +69,8 @@ export default function CockpitRail({
   live: number;
 }) {
   const [text, setText] = useState("");
+  const { repeats, reload } = useRepeats();
+  const targets = repeatTargets(current.serial, ticked.map((p) => p.serial), syncOn);
   return (
     <aside aria-label="Phone controls" className="flex w-[15.25rem] shrink-0 flex-col gap-2.5 overflow-y-auto pr-1">
       <section className="rounded-lg border border-line bg-panel p-3">
@@ -118,6 +122,9 @@ export default function CockpitRail({
       <Section title="Gestures">
         <GestureButtons onGesture={onGesture} />
         <p className="mt-2 text-[0.85rem] text-muted">{gestureTarget(ticked.length, { main: true, sync: syncOn })}</p>
+        <div className="mt-3 border-t border-line pt-2.5">
+          <RepeatPanel serials={targets} who={repeatWho(targets.length, true)} repeats={repeats} reload={reload} />
+        </div>
       </Section>
 
       <Section title="Buttons">

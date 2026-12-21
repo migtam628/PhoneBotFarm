@@ -12,6 +12,8 @@ import { canStream } from "../streamable";
 import { othersIn, reconcileSlots, type Slots } from "../slotOrder";
 import CockpitRail from "../components/CockpitRail";
 import GestureButtons from "../components/GestureButtons";
+import RepeatPanel, { useRepeats } from "../components/RepeatPanel";
+import { repeatTargets, repeatWho } from "../repeats";
 import { gestureTarget } from "../gestures";
 import CockpitWall from "../components/CockpitWall";
 import ViewSwitch from "../components/ViewSwitch";
@@ -389,6 +391,7 @@ function FocusView({ serial, phones, current, toolsOpen, slots }: { serial: stri
   const [report, setReport] = useState<{ active: string[]; skipped: SkipReason[] } | null>(null);
   const others = phones.filter((p) => p.state === "device" && p.serial !== serial);
   const ticked = others.filter((p) => !unticked.has(p.serial)).map((p) => p.serial);
+  const repeating = useRepeats();
   const otherSerials = others.map((p) => p.serial);
   const tickedSet = new Set(ticked);
   // Full screen: every other phone is on show beside this one, in the slots the page keeps for them, and live; the
@@ -624,6 +627,9 @@ function FocusView({ serial, phones, current, toolsOpen, slots }: { serial: stri
           <h2 className="mb-2 font-semibold">Gestures</h2>
           <GestureButtons onGesture={(g) => player.current?.send(gestureMsg(g))} columns="grid-cols-3 sm:grid-cols-5" />
           <p className="mt-2 text-[0.9rem] text-muted">{gestureTarget(ticked.length, { main: true, sync: syncOn })}</p>
+          <div className="mt-3 max-w-[26rem] border-t border-line pt-3">
+            <RepeatPanel serials={repeatTargets(serial, ticked, syncOn)} who={repeatWho(repeatTargets(serial, ticked, syncOn).length, true)} repeats={repeating.repeats} reload={repeating.reload} />
+          </div>
         </div>
         <div className="rounded-lg border border-line bg-panel p-4">
           <h2 className="mb-2 font-semibold">Buttons</h2>
