@@ -4,6 +4,7 @@ They run against the fake phone (tests/fake_scrcpy.py), which is 144 x 256 and w
 message it gets. The fake has no screen, so these tests prove what was sent to the phone and in what order,
 not what an app does with it. Every gesture is the same each time it is sent: nothing is random."""
 import asyncio
+import time
 
 import pytest
 
@@ -27,6 +28,16 @@ def finished(scrcpy, serial, fingers=1):
     t = touches(scrcpy, serial)
     downs, ups = sum(m["action"] == 0 for m in t), sum(m["action"] == 1 for m in t)
     return downs >= fingers and downs == ups
+
+
+def wait_until(fn, wait=10.0):
+    """The same wait as test_stream.wait_for, for a test that is not async."""
+    end = time.monotonic() + wait
+    while time.monotonic() < end:
+        if fn():
+            return True
+        time.sleep(0.05)
+    return bool(fn())
 
 
 def shape(scrcpy, serial):
@@ -467,14 +478,16 @@ def test_the_wall_gesture_refuses_an_unknown_name(stream_lab, scrcpy):
 
 # ---------- the web address ----------
 
-def test_the_gesture_address_sends_it_and_answers_when_it_is_over(client, stream_lab, scrcpy):
+def test_the_gesture_address_sends_it_and_answers_when_it_is_over(client, stream_lab, scrcpy, monkeypatch):
+    monkeypatch.setenv("FAKE_SCRCPY_RECORD_DELAY", "0.4")      # the fake phone is another process: it writes down what it got a moment later
     P1, P2, P3, _ = stream_lab
     r = client.post("/api/phones/gesture", json={"gesture": "swipe-left", "serials": [P1, P2]})
     assert r.status_code == 200, r.text
     body = r.json()
     assert [x["ok"] for x in body["results"]] == [True, True]
     assert body["message"] == "Swipe left: done on 2 of 2 phones."
-    assert finished(scrcpy, P1) and finished(scrcpy, P2) and touches(scrcpy, P3) == []
+    assert wait_until(lambda: finished(scrcpy, P1) and finished(scrcpy, P2))
+    assert touches(scrcpy, P3) == []
 
 
 def test_the_gesture_address_reports_a_phone_that_could_not_take_it(client, stream_lab, scrcpy, lab):
