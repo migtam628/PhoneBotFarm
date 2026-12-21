@@ -1138,6 +1138,38 @@ def test_a_server_that_aborts_without_a_word_is_explained_from_the_phones_crash_
     run(body)
 
 
+def test_a_server_that_only_prints_its_device_line_and_stops_is_explained_from_the_phones_crash_log(stream_lab, scrcpy):
+    """The Samsung phones in the field print `[server] INFO: Device: ...` and then go quiet. That line explains nothing,
+    so the phone's own log is pulled, just as for a bare "Aborted"."""
+    P1 = stream_lab[0]
+    scrcpy.die(P1, "[server] INFO: Device: [samsung] samsung SM-A102U (Android 9)")
+    scrcpy.logcat(P1, SILENT_CRASH_LOG.format(serial=P1))
+
+    async def body():
+        with pytest.raises(stream.StreamError) as e:
+            await stream.attach(P1, "focus")
+        d = e.value.detail
+        assert d.startswith("The phone's scrcpy server didn't start: [server] INFO: Device: [samsung] samsung SM-A102U (Android 9). Phone log: "), d
+        assert "Fatal signal 6" in d and "unrelated trouble" not in d, d
+    run(body)
+
+
+def test_the_phones_harmless_property_warnings_do_not_push_the_real_reason_out_of_the_crash_log(stream_lab, scrcpy):
+    """Pixel phones log `Access denied finding property` for the adb shell user all the time. Five of them in a row
+    used to fill the whole report and hide the line that said why the server died."""
+    P1 = stream_lab[0]
+    scrcpy.die(P1, "Aborted")
+    noise = 'W/libc    (12001): Access denied finding property "ro.vendor.example.prop"\n' * 8
+    scrcpy.logcat(P1, "F/libc    (11999): Fatal signal 6 (SIGABRT), code -1 in tid 11999 (main), pid 11999 (app_process)\n" + noise)
+
+    async def body():
+        with pytest.raises(stream.StreamError) as e:
+            await stream.attach(P1, "focus")
+        d = e.value.detail
+        assert "Fatal signal 6" in d and "Access denied" not in d, d
+    run(body)
+
+
 def test_a_server_that_explains_itself_does_not_trigger_a_log_pull(stream_lab, scrcpy, lab):
     P1 = stream_lab[0]
     scrcpy.die(P1, "[server] ERROR: Could not open video stream")
