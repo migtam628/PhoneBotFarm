@@ -278,6 +278,82 @@ pub fn permission_prompt_was_cancelled(error_text: &str) -> bool {
     error_text.to_lowercase().contains("canceled by the user")
 }
 
+/// How long the window waits for its page to finish loading before it tries again.
+pub const LOAD_PATIENCE: Duration = Duration::from_secs(10);
+/// How many times in all the window loads its page (the first load counts) before it gives up until something changes.
+pub const MAX_LOAD_TRIES: u32 = 5;
+
+/// Whether the dashboard window's page has loaded, and when to load it again if it has not.
+///
+/// A window that is opened while the dashboard is restarting (an update does that) loads once, finds nothing there and
+/// stays blank for good, because nothing asks it to load again. This is the rule for asking: while the page has not
+/// finished loading and the dashboard answers, try again every `LOAD_PATIENCE`, at most `MAX_LOAD_TRIES` times in all;
+/// when the dashboard comes back after being down, or when the person chooses Open dashboard, start again at once with
+/// a fresh set of tries. A page that has loaded is left alone. Times are measured from any fixed start, by the caller.
+///
+/// "Finished" from the web view is believed only when the dashboard answered both when the load began and when it
+/// finished: Windows says "finished" for its error page too, and a dashboard that comes back a moment after a failed
+/// load must not make the error page look like the dashboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageLoad {
+    loaded: bool,
+    tries: u32,
+    last_try: Duration,
+    dashboard_was_up: bool,
+    /// The dashboard answered when the current load began.
+    answered_at_start: bool,
+}
+
+impl PageLoad {
+    /// A window was just opened (its first load is under way).
+    pub fn opened(now: Duration, dashboard_up: bool) -> Self {
+        PageLoad {
+            loaded: false,
+            tries: 1,
+            last_try: now,
+            dashboard_was_up: dashboard_up,
+            answered_at_start: dashboard_up,
+        }
+    }
+
+    /// The web view says the page finished loading; `dashboard_up` is whether the dashboard answers just now.
+    pub fn finished(&mut self, dashboard_up: bool) {
+        if dashboard_up && self.answered_at_start {
+            self.loaded = true;
+        }
+    }
+
+    /// Called every time the dashboard is looked at. True when the window should load its page again now.
+    pub fn watch(&mut self, dashboard_up: bool, now: Duration) -> bool {
+        let came_back = dashboard_up && !self.dashboard_was_up;
+        self.dashboard_was_up = dashboard_up;
+        if self.loaded || !dashboard_up {
+            return false;
+        }
+        if came_back {
+            self.tries = 0;
+        } else if self.tries >= MAX_LOAD_TRIES || now < self.last_try + LOAD_PATIENCE {
+            return false;
+        }
+        self.tries += 1;
+        self.last_try = now;
+        self.answered_at_start = true;
+        true
+    }
+
+    /// The person chose Open dashboard on a window that is already there; `dashboard_up` is whether the dashboard
+    /// answers just now. True when its page should load again now.
+    pub fn reopen(&mut self, dashboard_up: bool, now: Duration) -> bool {
+        if self.loaded || !dashboard_up {
+            return false;
+        }
+        self.tries = 1;
+        self.last_try = now;
+        self.answered_at_start = true;
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // ---- Windows ----
@@ -619,5 +695,156 @@ cd /d \"C:\\ProgramData\\PhoneBotFarm\\state\"\r\n\
         let file = update_command_file("https://example.com/i'nstall.sh");
         assert!(file.starts_with("#!/bin/bash"));
         assert!(file.contains("curl -fsSL 'https://example.com/i'\\''nstall.sh' | bash"));
+    }
+
+    // ---- a window whose page never loaded ----
+
+    fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    #[test]
+    fn a_page_that_finished_loading_is_never_tried_again() {
+        let mut page = PageLoad::opened(secs(0), true);
+        page.finished(true);
+        assert!(!page.watch(true, secs(60)));
+        assert!(!page.watch(false, secs(120)));
+        assert!(
+            !page.watch(true, secs(180)),
+            "the dashboard coming back does not reload a page that is fine"
+        );
+        assert!(
+            !page.reopen(true, secs(200)),
+            "Open dashboard on a working window only brings it forward"
+        );
+    }
+
+    #[test]
+    fn a_page_that_has_not_loaded_is_tried_again_after_the_patience_and_not_before() {
+        let mut page = PageLoad::opened(secs(0), true);
+        assert!(
+            !page.watch(true, LOAD_PATIENCE - secs(1)),
+            "a slow page gets time to finish"
+        );
+        assert!(page.watch(true, LOAD_PATIENCE));
+        assert!(
+            !page.watch(true, LOAD_PATIENCE + secs(1)),
+            "the patience starts again after each try"
+        );
+        assert!(page.watch(true, LOAD_PATIENCE * 2));
+    }
+
+    #[test]
+    fn the_tries_are_bounded() {
+        let mut page = PageLoad::opened(secs(0), true);
+        let mut retries = 0;
+        for round in 1..=100 {
+            if page.watch(true, LOAD_PATIENCE * round) {
+                retries += 1;
+            }
+        }
+        assert_eq!(
+            retries,
+            MAX_LOAD_TRIES - 1,
+            "the first load was the first try"
+        );
+    }
+
+    #[test]
+    fn a_page_that_loads_on_a_retry_stops_being_retried() {
+        let mut page = PageLoad::opened(secs(0), true);
+        assert!(page.watch(true, LOAD_PATIENCE));
+        page.finished(true);
+        assert!(!page.watch(true, LOAD_PATIENCE * 3));
+    }
+
+    #[test]
+    fn nothing_is_tried_while_the_dashboard_is_down() {
+        let mut page = PageLoad::opened(secs(0), true);
+        assert!(!page.watch(false, LOAD_PATIENCE * 5));
+        assert!(!page.watch(false, LOAD_PATIENCE * 6));
+    }
+
+    #[test]
+    fn the_dashboard_coming_back_tries_at_once_with_a_fresh_set_of_tries() {
+        let mut page = PageLoad::opened(secs(0), true);
+        for round in 1..=100 {
+            page.watch(true, LOAD_PATIENCE * round); // all the tries used up
+        }
+        assert!(!page.watch(true, LOAD_PATIENCE * 101));
+        assert!(!page.watch(false, LOAD_PATIENCE * 102)); // it went down...
+        assert!(
+            page.watch(true, LOAD_PATIENCE * 102 + secs(1)),
+            "...and when it answers again the page is tried at once"
+        );
+        assert!(
+            !page.watch(true, LOAD_PATIENCE * 102 + secs(2)),
+            "once, not on every look"
+        );
+    }
+
+    #[test]
+    fn a_window_opened_while_the_dashboard_was_down_tries_when_it_comes_up() {
+        let mut page = PageLoad::opened(secs(0), false);
+        assert!(!page.watch(false, secs(5)));
+        assert!(page.watch(true, secs(10)));
+    }
+
+    #[test]
+    fn open_dashboard_on_a_page_that_has_not_loaded_loads_it_at_once_with_fresh_tries() {
+        let mut page = PageLoad::opened(secs(0), true);
+        for round in 1..=100 {
+            page.watch(true, LOAD_PATIENCE * round);
+        }
+        assert!(!page.watch(true, LOAD_PATIENCE * 101), "out of tries");
+        let now = LOAD_PATIENCE * 102;
+        assert!(page.reopen(true, now), "asking again is answered");
+        assert!(
+            !page.watch(true, now + secs(1)),
+            "and the patience starts from that try"
+        );
+        assert!(page.watch(true, now + LOAD_PATIENCE));
+    }
+
+    #[test]
+    fn open_dashboard_does_nothing_while_the_dashboard_does_not_answer() {
+        let mut page = PageLoad::opened(secs(0), true);
+        assert!(!page.reopen(false, secs(5)));
+    }
+
+    #[test]
+    fn a_finish_while_the_dashboard_does_not_answer_is_not_believed() {
+        let mut page = PageLoad::opened(secs(0), true);
+        page.finished(false); // Windows says "finished" for its error page too
+        assert!(
+            page.watch(true, LOAD_PATIENCE),
+            "the page is still tried again"
+        );
+    }
+
+    #[test]
+    fn a_page_that_started_while_the_dashboard_was_down_is_not_believed_when_it_finishes() {
+        // The dashboard was down when the window loaded, so the window shows an error page; the dashboard came back
+        // before the check that follows the page's "finished", and that check must not be taken as proof.
+        let mut page = PageLoad::opened(secs(0), false);
+        page.finished(true);
+        assert!(
+            page.watch(true, secs(5)),
+            "it comes back, so the page is loaded again"
+        );
+        page.finished(true);
+        assert!(
+            !page.watch(true, secs(60)),
+            "and that load, which began with the dashboard answering, is believed"
+        );
+    }
+
+    #[test]
+    fn a_page_loaded_again_by_a_retry_is_only_believed_if_the_dashboard_answered_when_it_began() {
+        let mut page = PageLoad::opened(secs(0), true);
+        assert!(!page.watch(false, secs(3)));
+        assert!(page.watch(true, secs(8)), "back up: loaded again");
+        page.finished(true);
+        assert!(!page.watch(true, secs(60)));
     }
 }
