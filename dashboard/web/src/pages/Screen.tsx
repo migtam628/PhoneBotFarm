@@ -5,12 +5,14 @@ import DiagnosticsButton from "../components/DiagnosticsButton";
 import { useLiveTiles, type LiveTiles } from "../components/useLiveTiles";
 import StreamCanvas, { useTabVisible, type StreamHandle } from "../components/StreamCanvas";
 import { asSentence, browserEnv, describeVideo, RECONNECTING, streamSupport, type PlayerState, type StreamStats } from "../stream/player";
-import { keyMsg, pasteMsg, syncMsg, textMsg, wakeMsg, type SkipReason, type StreamEvent } from "../stream/protocol";
+import { gestureMsg, keyMsg, pasteMsg, syncMsg, textMsg, wakeMsg, type SkipReason, type StreamEvent } from "../stream/protocol";
 import { skipReasonText, syncSummary } from "../stream/sync";
 import { readUnticked, saveUnticked, tickAllOf, tickNoneOf } from "../syncTicks";
 import { canStream } from "../streamable";
 import { othersIn, reconcileSlots, type Slots } from "../slotOrder";
 import CockpitRail from "../components/CockpitRail";
+import GestureButtons from "../components/GestureButtons";
+import { gestureTarget } from "../gestures";
 import CockpitWall from "../components/CockpitWall";
 import ViewSwitch from "../components/ViewSwitch";
 import { neighbor, writeLast, writeView } from "../screenView";
@@ -514,6 +516,7 @@ function FocusView({ serial, phones, current, toolsOpen, slots }: { serial: stri
             onTickNone={() => changeTicks((cur) => tickNoneOf(cur, otherSerials))}
             onKey={press}
             onWake={() => player.current?.send(wakeMsg())}
+            onGesture={(g) => player.current?.send(gestureMsg(g))}
             onText={(t) => player.current?.send(t.length > 100 ? pasteMsg(t) : textMsg(t))}
             stats={stats}
             problem={problem}
@@ -616,6 +619,11 @@ function FocusView({ serial, phones, current, toolsOpen, slots }: { serial: stri
               Delete
             </button>
           </div>
+        </div>
+        <div className="rounded-lg border border-line bg-panel p-4">
+          <h2 className="mb-2 font-semibold">Gestures</h2>
+          <GestureButtons onGesture={(g) => player.current?.send(gestureMsg(g))} columns="grid-cols-3 sm:grid-cols-5" />
+          <p className="mt-2 text-[0.9rem] text-muted">{gestureTarget(ticked.length, { main: true, sync: syncOn })}</p>
         </div>
         <div className="rounded-lg border border-line bg-panel p-4">
           <h2 className="mb-2 font-semibold">Buttons</h2>

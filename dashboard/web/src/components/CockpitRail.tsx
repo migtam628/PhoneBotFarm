@@ -1,7 +1,9 @@
 import { useState } from "react";
 import type { Phone } from "../api";
 import { describeFrames, describeVideo, type StreamStats } from "../stream/player";
+import { gestureTarget } from "../gestures";
 import DiagnosticsButton from "./DiagnosticsButton";
+import GestureButtons from "./GestureButtons";
 import { Tape } from "./ui";
 
 /** Android key codes for the buttons on the rail. */
@@ -37,6 +39,7 @@ export default function CockpitRail({
   onTickNone,
   onKey,
   onWake,
+  onGesture,
   onText,
   stats,
   problem,
@@ -54,6 +57,8 @@ export default function CockpitRail({
   onTickNone: () => void;
   onKey: (code: number) => void;
   onWake: () => void;
+  /** Play a gesture (its key) on this phone, and on the ticked ones while the switch is on. */
+  onGesture: (key: string) => void;
   onText: (text: string) => void;
   stats: StreamStats | null;
   problem: string;
@@ -108,6 +113,11 @@ export default function CockpitRail({
             Recents
           </button>
         </div>
+      </Section>
+
+      <Section title="Gestures">
+        <GestureButtons onGesture={onGesture} />
+        <p className="mt-2 text-[0.85rem] text-muted">{gestureTarget(ticked.length, { main: true, sync: syncOn })}</p>
       </Section>
 
       <Section title="Buttons">

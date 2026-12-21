@@ -462,6 +462,27 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
                 assert page.url.rstrip("/").endswith("/screen"), page.url
             check("/screen is the wall: a tile for every phone, live, with the Wall | Focus switch", wall_shows_every_phone)
 
+            def wall_gestures_menu_sends_to_the_ticked_phones():
+                page.goto(base + "/screen")
+                page.evaluate("sessionStorage.removeItem('pf-sync-unticked')")    # earlier checks left a phone unticked
+                page.reload()
+                until(lambda: page.locator("[data-live-serial]").count() == 4, "the wall tiles", 15, 0.3)
+                page.get_by_role("button", name="Gestures").click()
+                menu = page.get_by_role("dialog", name="Gestures")
+                menu.wait_for(timeout=5000)
+                assert "4 ticked phones" in menu.get_by_role("status").inner_text(), menu.get_by_role("status").inner_text()
+                before = {s: len(ctl(s)) for s in PHONES.values()}
+                menu.get_by_role("button", name="Swipe left").click()
+                until(lambda: all(sum(m["type"] == "touch" and m["action"] == 1 for m in ctl(s)[before[s]:]) == 1 for s in PHONES.values()),
+                      "the swipe, finger up, on every phone", 20)
+                page.get_by_text("Swipe left: done on 4 of 4 phones.").wait_for(timeout=10000)
+                for s in PHONES.values():
+                    t = [m for m in ctl(s)[before[s]:] if m["type"] == "touch"]
+                    assert t[0]["action"] == 0 and t[0]["x"] > t[-1]["x"], f"{s}: not a swipe left: {t[:2]}"
+                page.keyboard.press("Escape")
+                until(lambda: menu.count() == 0, "Escape to close the menu", 3, 0.1)
+            check("the wall's Gestures menu sends a swipe to every ticked phone and says so", wall_gestures_menu_sends_to_the_ticked_phones)
+
             def wall_tile_opens_focus_and_switch_goes_back():
                 page.get_by_role("button", name="Open PF-02's screen").click()
                 page.wait_for_url(f"**/screen/{P2}", timeout=10000)
@@ -698,6 +719,15 @@ def run(base: str, lab: dict[str, str], shots: Path | None) -> list[str]:
                     before = len(ctl(P1))
                     rail.get_by_role("button", name="Home").click()
                     until(lambda: [(m["action"], m["code"]) for m in ctl(P1)[before:] if m["type"] == "key"] == [(0, 3), (1, 3)], "Home down and up (keycode 3)", 8)
+                    # a gesture from the rail plays on the open phone and on every ticked phone that is not sideways
+                    before = {s: len(ctl(s)) for s in PHONES.values()}
+                    rail.get_by_role("button", name="Swipe up").click()
+                    until(lambda: all(sum(m["type"] == "touch" and m["action"] == 1 for m in ctl(s)[before[s]:]) == 1 for s in (P1, P2, P4)), "the swipe, finger up, on the three phones in sync", 10)
+                    for s in (P1, P2, P4):
+                        t = [m for m in ctl(s)[before[s]:] if m["type"] == "touch"]
+                        assert t[0]["action"] == 0 and len(t) >= 6 and t[0]["y"] > t[-1]["y"], f"{s}: not a swipe up: {t[:2]}"
+                    time.sleep(1.0)
+                    assert len(ctl(P3)) == before[P3], "the sideways phone received a swipe"
                     before = len(ctl(P1))
                     rail.get_by_label("Text to send to the phone").fill("hello")
                     rail.get_by_role("button", name="Send").click()

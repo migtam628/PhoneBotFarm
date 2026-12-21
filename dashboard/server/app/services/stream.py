@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Callable
 
 from ..config import program, settings
-from . import adb, phones, procs
+from . import adb, gestures, phones, procs
 from . import scrcpy_proto as proto
 
 log = logging.getLogger("pf.stream")
@@ -67,7 +67,9 @@ SYNC_READY_SECONDS = 5.0       # how long a newly started follower may take to s
 
 K_CONFIG, K_KEY, K_DELTA, K_SESSION = 0, 1, 2, 3
 KEYCODE_WAKEUP = 224
-INPUT = ("touch", "scroll", "key", "text", "paste", "wake")
+INPUT = ("touch", "scroll", "key", "text", "paste", "wake", "gesture")
+FINGER_BASE = 10               # a gesture's fingers are numbered from here, clear of the browser's 0 to 9
+GESTURE_QUEUE = 4              # gestures that may wait behind the one a phone is playing; more are dropped
 
 
 class StreamError(Exception):
@@ -217,6 +219,7 @@ class Viewer:
         self._gone = False
         self._cbs: list[Callable[[], None]] = []
         self._sync: "Sync | None" = None          # a focus viewer that is steering other phones
+        self.allowed: Callable[[], bool] | None = None   # asked before each finger goes down; False leaves this phone out
 
     # -- what the browser reads --
 
@@ -347,6 +350,8 @@ class Session:
         self.output = ""
         self.out_task: asyncio.Task | None = None
         self.clip_seq = 0
+        self.plays: set[asyncio.Task] = set()       # gestures running or waiting their turn
+        self._turn: asyncio.Lock | None = None      # one gesture at a time on a phone
 
     @property
     def key(self) -> tuple[str, str]:
@@ -419,6 +424,8 @@ class Session:
             self.first.set_exception(StreamError("start-failed", "The stream was stopped before it started."))
         if self.task and not self.task.done():
             self.task.cancel()
+        for t in list(self.plays):
+            t.cancel()
 
     # -- the life of the session --
 
@@ -733,6 +740,10 @@ class Session:
         fx, fy = _frac(msg["x"]), _frac(msg["y"])
         if not 0 <= bid <= 9:
             return
+        self._touch(v, a, bid, fx, fy)
+
+    def _touch(self, v: Viewer, a: str, bid: int, fx: float, fy: float) -> None:
+        """One finger of one viewer: down, move or up. `bid` names the finger within the viewer."""
         key = (v.vid, bid)
         cur = self.slots.get(key)
         if a == "down":
@@ -751,6 +762,41 @@ class Session:
         elif a == "up" and cur:
             del self.slots[key]
             self._send_touch(1, cur[0], fx, fy)
+
+    def _in_gesture(self, v: Viewer, msg: dict) -> None:
+        name = msg["g"]
+        if not isinstance(name, str) or name not in gestures.GESTURES:
+            raise ValueError("not a gesture")
+        if len(self.plays) > GESTURE_QUEUE:
+            raise ValueError("busy")                # a button held down or a page gone wrong: the phone is busy enough, and nobody follows what it refused
+        task = asyncio.get_running_loop().create_task(self.play(v, name))
+        self.plays.add(task)
+        task.add_done_callback(self.plays.discard)
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())      # never "not retrieved"
+
+    async def play(self, v: Viewer, name: str) -> bool:
+        """Play a gesture's plan on this phone through viewer `v`, after any gesture already playing.
+        True if it ran to its last step. It stops, with every finger it put down lifted, if the viewer
+        goes or the phone does."""
+        if self._turn is None:
+            self._turn = asyncio.Lock()
+        async with self._turn:
+            ids = {FINGER_BASE + st.finger for st in gestures.plan(name)}
+            try:
+                for st in gestures.plan(name):
+                    if st.delay:
+                        await asyncio.sleep(st.delay)
+                    if v._gone or self.cw is None or self.state != "running" or not self.width:
+                        return False
+                    if v.allowed is not None and not v.allowed():       # turned sideways while it waited: nothing goes down
+                        return False
+                    self._touch(v, st.action, FINGER_BASE + st.finger, st.x, st.y)
+                return True
+            finally:
+                for bid in ids:                     # cut short (or cancelled): no finger stays on the glass
+                    cur = self.slots.pop((v.vid, bid), None)
+                    if cur:
+                        self._send_touch(1, cur[0], cur[1], cur[2])
 
     def _in_scroll(self, v: Viewer, msg: dict) -> None:
         pos = self._px(_frac(msg["x"]), _frac(msg["y"]))
@@ -847,6 +893,7 @@ class Sync:
         ready = asyncio.Event()
         fv.on_change(lambda: ready.set() if fv.session.width else None)
         fv.on_change(self._changed)
+        fv.allowed = lambda session=fv.session: self._steering() and not self._turned(session)   # also asked by gestures that were queued
         self.followers[serial] = fv
         if not fv.session.width:                    # started a moment ago: let its first picture arrive, so the report is true
             try:
@@ -874,16 +921,19 @@ class Sync:
 
     # -- copying input --
 
+    def _steering(self) -> bool:
+        """The main screen is there and running, so what it did may still be copied."""
+        return self.leader._closed is None and self.leader.session.state == "running"
+
     def _turned(self, follower: "Session") -> bool:
         a, b = self.leader.session, follower
         return bool(a.width and b.width) and (a.width < a.height) != (b.width < b.height)
 
     def copy(self, msg: dict) -> None:
         """Do what the main screen just did on every follower, with each one's own screen size."""
-        lead = self.leader
-        if lead._closed is not None or lead.session.state != "running":
+        if not self._steering():
             return
-        touchy = msg.get("t") in ("touch", "scroll")
+        touchy = msg.get("t") in ("touch", "scroll", "gesture")
         for fv in list(self.followers.values()):
             if fv._closed is not None:
                 continue
@@ -896,8 +946,7 @@ class Sync:
 
     def _changed(self) -> None:
         """A state or size changed, on the main phone or a follower."""
-        lead = self.leader
-        if lead._closed is not None or lead.session.state != "running":
+        if not self._steering():
             for fv in self.followers.values():      # nobody is steering: no finger stays down on a follower
                 fv.session._release(fv)
         if self._closed or self._timer is not None or (self._task is not None and not self._task.done()):
@@ -999,6 +1048,42 @@ async def detach(viewer: Viewer) -> None:
             s._schedule_idle()
     if viewer._sync:
         await viewer._sync.close()                  # the followers' fingers come up too
+
+
+async def broadcast_gesture(name: str, serials: list[str]) -> list[dict]:
+    """Play a gesture on each named phone at the same time, through the wall's streams (started if nobody
+    is watching, let go again afterwards). Answers when every phone has finished, one result for each
+    phone in the order asked: {serial, ok, message}. Raises KeyError for a name that isn't a gesture."""
+    gestures.plan(name)
+    order: list[str] = []
+    for raw in serials:
+        serial = phones.resolve(raw)
+        if serial not in order:
+            order.append(serial)
+
+    async def one(serial: str) -> dict:
+        try:
+            v = await attach(serial, "wall", internal=True)
+        except StreamError as e:
+            return {"serial": serial, "ok": False, "message": e.detail or e.reason}
+        except Exception:
+            log.exception("gesture: attaching %s failed", serial)
+            return {"serial": serial, "ok": False, "message": "Couldn't reach the phone."}
+        try:
+            if not v.session.width:                 # just started: the picture size arrives a moment after the start
+                ready = asyncio.Event()
+                v.on_change(lambda: ready.set() if v.session.width else None)
+                try:
+                    await asyncio.wait_for(ready.wait(), SYNC_READY_SECONDS)
+                except asyncio.TimeoutError:
+                    pass
+            done = await v.session.play(v, name)
+        finally:
+            await detach(v)
+        return {"serial": serial, "ok": True, "message": "done"} if done else \
+               {"serial": serial, "ok": False, "message": "The phone's screen went away before the gesture finished."}
+
+    return list(await asyncio.gather(*(one(s) for s in order)))
 
 
 def sessions() -> list[dict]:

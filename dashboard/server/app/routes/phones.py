@@ -11,7 +11,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from ..config import STATE_DIR
-from ..services import jobs, mapping, phones
+from ..services import gestures, jobs, mapping, phones, stream
 
 router = APIRouter(prefix="/api")
 SERIAL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
@@ -27,6 +27,11 @@ def serial_ok(serial: str) -> str:
 
 class Bulk(BaseModel):
     action: str
+    serials: list[str] = Field(default_factory=list, max_length=100)
+
+
+class Gesture(BaseModel):
+    gesture: str
     serials: list[str] = Field(default_factory=list, max_length=100)
 
 
@@ -69,6 +74,21 @@ async def bulk_action(body: Bulk):
     results = await phones.bulk(body.action, serials)
     ok = sum(r["ok"] for r in results)
     return {"results": results, "message": f"{body.action.capitalize()}: {ok} of {len(results)} phones OK."}
+
+
+@router.post("/phones/gesture")
+async def send_gesture(body: Gesture):
+    """Play one gesture (a swipe, a tap, a pinch...) on each named phone at the same time and answer when
+    they have all finished. A phone that can't take it is reported by name; the others still get it."""
+    if body.gesture not in gestures.GESTURES:
+        raise HTTPException(400, "That isn't a gesture the dashboard knows.")
+    serials = [serial_ok(s) for s in body.serials]
+    if not serials:
+        raise HTTPException(400, "Pick at least one phone.")
+    results = await stream.broadcast_gesture(body.gesture, serials)
+    ok = sum(r["ok"] for r in results)
+    n = len(results)
+    return {"results": results, "message": f"{gestures.GESTURES[body.gesture].label}: done on {ok} of {n} phone{'' if n == 1 else 's'}."}
 
 
 @router.get("/phones/{serial}/screen.jpg")

@@ -67,6 +67,7 @@ Run these over SSH. Each line says what to expect.
 - [ ] Press **Map hub ports** and follow it, so each phone's name (PF-01 to PF-10) matches its label and port.
 - [ ] Select all and press **Apply lab settings**. Every phone shows **Ready**, and the sentence at the top of the page says nothing needs attention.
 - [ ] On the **Screen** page switch on **Control all phones** with two or three phones ticked: a tap on the main phone lands on each of them, and a phone you unplug is shown as skipped (offline) instead of stopping the rest.
+- [ ] On the **Wall**, tick two or three real phones, open **Gestures** and send **Swipe up**: each phone's feed or list moves up once, and the page says how many phones it reached. Try **Pinch out** in a maps or photos app too, which is the one gesture that needs an app that handles two fingers.
 - [ ] Wall tiles pause on warm phones: a phone at or above the warn temperature (40 °C) isn't streamed on the wall, so its tile stays a still picture until it cools (the Screen page can still open it). Don't treat that as a fault, but do find out why it is warm.
 - [ ] Leave them an hour. On the **Health** page, every phone's temperature stays under 40 °C and the battery holds at or below 80% (Battery protection on).
 

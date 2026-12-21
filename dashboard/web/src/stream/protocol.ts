@@ -86,5 +86,6 @@ export const keyMsg = (a: "down" | "up", code: number) => JSON.stringify({ t: "k
 export const textMsg = (s: string) => JSON.stringify({ t: "text", s });
 export const pasteMsg = (s: string) => JSON.stringify({ t: "paste", s });
 export const wakeMsg = () => JSON.stringify({ t: "wake" });
+export const gestureMsg = (g: string) => JSON.stringify({ t: "gesture", g });
 export const pingMsg = (n: number) => JSON.stringify({ t: "ping", n });
 export const syncMsg = (serials: string[]) => JSON.stringify({ t: "sync", serials });
