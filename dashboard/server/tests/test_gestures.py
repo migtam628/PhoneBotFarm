@@ -303,6 +303,29 @@ async def until_skipped(leader, serial):
     return await until(leader, lambda i: is_sync(i) and any(s["serial"] == serial for s in i["skipped"]), timeout=20)
 
 
+def test_a_queued_gesture_is_not_played_on_a_phone_that_was_turned_while_it_waited(stream_lab, scrcpy, monkeypatch):
+    """Two long presses queue up on every phone. If a follower is turned sideways during the first, the second
+    must not put a finger down on it, though it was fine when it was queued."""
+    P1, P2, P3, _ = stream_lab
+    monkeypatch.setattr(gestures, "HOLD_SECONDS", 1.5)      # a long first press, so a slow machine still turns the phone inside it
+
+    def downs(serial):
+        return sum(m["action"] == 0 for m in touches(scrcpy, serial))
+
+    async def body():
+        leader = await main_screen(P1)
+        await start_sync(leader, [P2, P3])
+        await leader.send({"t": "gesture", "g": "long-press"})
+        await leader.send({"t": "gesture", "g": "long-press"})
+        assert await wait_for(lambda: downs(P2) == 1)           # the first press is down on the follower
+        scrcpy.rotate(P2)
+        await until_skipped(leader, P2)
+        assert await wait_for(lambda: downs(P1) == 2 and downs(P3) == 2 and finished(scrcpy, P1, 2) and finished(scrcpy, P3, 2), wait=15)
+        await asyncio.sleep(0.3)
+        assert downs(P2) == 1 and finished(scrcpy, P2)          # only the first press, and it came up again
+    run(body)
+
+
 def test_turning_sync_off_in_the_middle_of_a_gesture_lifts_every_finger(stream_lab, scrcpy):
     P1, P2, _, _ = stream_lab
 

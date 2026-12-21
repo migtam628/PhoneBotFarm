@@ -19,6 +19,12 @@ export const GESTURES: GestureInfo[] = [
   { key: "pinch-out", label: "Pinch out", hint: "Two fingers move apart: zoom in" },
 ];
 
+/** Who the Wall's Gestures menu sends to: every phone that is ready and ticked. Warm and hot phones are in the
+ * list on purpose, so the server can say why it left them out instead of the menu dropping them without a word. */
+export function gestureTargets(phones: { serial: string; state: string }[], unticked: ReadonlySet<string>): string[] {
+  return phones.filter((p) => p.state === "device" && !unticked.has(p.serial)).map((p) => p.serial);
+}
+
 const phones = (n: number) => `${n} ticked phone${n === 1 ? "" : "s"}`;
 
 /** The line under the gesture buttons: who a gesture goes to. `ticked` is how many other phones are ticked.

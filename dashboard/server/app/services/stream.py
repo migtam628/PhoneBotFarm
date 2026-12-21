@@ -219,6 +219,7 @@ class Viewer:
         self._gone = False
         self._cbs: list[Callable[[], None]] = []
         self._sync: "Sync | None" = None          # a focus viewer that is steering other phones
+        self.allowed: Callable[[], bool] | None = None   # asked before each finger goes down; False leaves this phone out
 
     # -- what the browser reads --
 
@@ -787,6 +788,8 @@ class Session:
                         await asyncio.sleep(st.delay)
                     if v._gone or self.cw is None or self.state != "running" or not self.width:
                         return False
+                    if v.allowed is not None and not v.allowed():       # turned sideways while it waited: nothing goes down
+                        return False
                     self._touch(v, st.action, FINGER_BASE + st.finger, st.x, st.y)
                 return True
             finally:
@@ -890,6 +893,7 @@ class Sync:
         ready = asyncio.Event()
         fv.on_change(lambda: ready.set() if fv.session.width else None)
         fv.on_change(self._changed)
+        fv.allowed = lambda session=fv.session: not self._turned(session)    # also asked by gestures that were queued
         self.followers[serial] = fv
         if not fv.session.width:                    # started a moment ago: let its first picture arrive, so the report is true
             try:

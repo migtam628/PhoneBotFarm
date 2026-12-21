@@ -12,6 +12,7 @@ import { useFullScreenState } from "../components/useFullScreen";
 import { useScreenShortcuts } from "../components/useScreenShortcuts";
 import { ErrorLine, PageHead } from "../components/ui";
 import { fitGrid } from "../gridFit";
+import { gestureTargets } from "../gestures";
 import { pickFocus, readLast, writeView } from "../screenView";
 import { browserEnv, streamSupport } from "../stream/player";
 import { canStream } from "../streamable";
@@ -58,7 +59,7 @@ export default function WallView() {
       <span className="mr-2 text-muted" role="status">
         {data ? `${phones.length} ${phones.length === 1 ? "phone" : "phones"}, ${tiles.live.size} live` : "Loading phones…"}
       </span>
-      <GestureMenu serials={[...tickedSet]} />
+      <GestureMenu serials={gestureTargets(phones, unticked)} />
       <button className="btn" disabled={!support.ok} title={support.ok ? "Stop the live video; still pictures stay" : support.message} onClick={() => setPaused((p) => !p)}>
         {paused ? "Resume live wall" : "Pause live wall"}
       </button>
