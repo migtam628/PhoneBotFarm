@@ -2,6 +2,7 @@ import io
 import os
 import time
 
+import pytest
 from PIL import Image
 
 from app.services import scrcpy_proto
@@ -95,6 +96,20 @@ def test_screen_and_input(client, lab):
     assert r"shell input text hi%sthere\;%srm%s-rf%s/" in log
     assert "shell input keyevent KEYCODE_HOME" in log
     assert client.post("/api/phones/PF-01/input", json={"kind": "key", "key": "nuke"}).status_code == 400
+
+
+@pytest.mark.parametrize("cut", ["half", "empty"])
+@pytest.mark.parametrize("route", ["thumb.jpg", "screen.jpg"])
+def test_a_cut_off_screenshot_is_a_plain_answer_not_a_crash(client, lab, route, cut):
+    """A phone that drops off the cable mid-capture hands adb half a PNG, or none. That must come back as a short
+    message the page can show, not an exception with a traceback in the log."""
+    whole = (lab["fake"] / "screens" / "default.png").read_bytes()
+    (lab["fake"] / "screens" / "R58X0001AAA.png").write_bytes(whole[: len(whole) // 2] if cut == "half" else b"")
+    r = client.get(f"/api/phones/PF-01/{route}")
+    assert r.status_code == 400 and r.json()["detail"]
+    if cut == "half":
+        assert "cut off" in r.json()["detail"] and "unplugged" in r.json()["detail"]
+    assert client.get(f"/api/phones/PF-02/{route}").status_code == 200   # the other phones are not affected
 
 
 def test_thumb_cached(client):

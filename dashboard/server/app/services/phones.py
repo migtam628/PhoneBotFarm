@@ -166,7 +166,10 @@ def _thumb_gate() -> asyncio.Semaphore:
 
 async def _capture(serial: str, width: int, quality: int) -> bytes:
     png = await adb.screencap(serial)
-    img = Image.open(io.BytesIO(png)).convert("RGB")
+    try:
+        img = Image.open(io.BytesIO(png)).convert("RGB")
+    except (OSError, ValueError, SyntaxError):   # a phone that drops off the cable mid-capture hands over half a PNG, or none
+        raise adb.AdbError("The phone's picture came through cut off. It may have just been unplugged. Try again.") from None
     _screen_size[serial] = img.size
     if img.width > width:
         img = img.resize((width, round(img.height * width / img.width)), Image.BILINEAR)

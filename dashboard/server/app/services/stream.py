@@ -168,6 +168,7 @@ CRASH_LOG_LINE_CHARS = 120
 _LOG_LINE = re.compile(r"^([A-Z])/(\S+?)\s*\(\s*\d+\)\s*:\s*(.*)$")        # `adb logcat -v brief`: F/libc    (1234): text
 _ABOUT_THE_CRASH = re.compile(r"app_process|scrcpy|genymobile|AndroidRuntime|libc|DEBUG|crash_dump|\bart\b|dex|"
                               r"MediaCodec|OMX|Codec|Exynos|abort|SIGABRT|Fatal signal", re.I)
+_SAYS_WHY = re.compile(r"error|exception|does not match|failed|denied|refused", re.I)   # output that already holds a reason
 _ADDRESS = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b|\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\b", re.I)
 
 
@@ -190,6 +191,8 @@ async def _phone_crash_log(serial: str) -> str:
         if not m:
             continue
         level, tag, text = m.groups()
+        if "Access denied finding property" in text:    # the adb shell user logs this all the time and it explains nothing
+            continue
         if (level in "FEW" and _ABOUT_THE_CRASH.search(f"{tag} {text}")) or re.search(r"scrcpy|genymobile", f"{tag} {text}", re.I):
             keep.append(f"{level}/{tag}: {' '.join(text.split())}"[:CRASH_LOG_LINE_CHARS])
     return " | ".join(keep[-CRASH_LOG_LINES:])
@@ -647,8 +650,9 @@ class Session:
                                           f"(version {proto.VERSION}). Run the PhoneBotFarm installer again.")
         tail = " ".join(self.output.split())[-200:]
         message = "The phone's scrcpy server didn't start" + (f": {tail}" if tail else ".")
-        if self.proc.returncode is not None and (not tail or tail.endswith(SILENT_DEATHS)):
-            # It died and said nothing useful (a crash prints only the shell's one word). The phone's own log has the reason.
+        if not tail or tail.endswith(SILENT_DEATHS) or not _SAYS_WHY.search(tail):
+            # It died, or hung, and said nothing useful: a crash prints only the shell's one word, and some phones print
+            # their device line and then go quiet. The phone's own log has the reason.
             crash = await _phone_crash_log(self.serial)
             if crash:
                 message = f"{message.rstrip('.')}. Phone log: {crash}"
