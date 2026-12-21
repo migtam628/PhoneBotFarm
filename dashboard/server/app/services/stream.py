@@ -893,7 +893,7 @@ class Sync:
         ready = asyncio.Event()
         fv.on_change(lambda: ready.set() if fv.session.width else None)
         fv.on_change(self._changed)
-        fv.allowed = lambda session=fv.session: not self._turned(session)    # also asked by gestures that were queued
+        fv.allowed = lambda session=fv.session: self._steering() and not self._turned(session)   # also asked by gestures that were queued
         self.followers[serial] = fv
         if not fv.session.width:                    # started a moment ago: let its first picture arrive, so the report is true
             try:
@@ -921,14 +921,17 @@ class Sync:
 
     # -- copying input --
 
+    def _steering(self) -> bool:
+        """The main screen is there and running, so what it did may still be copied."""
+        return self.leader._closed is None and self.leader.session.state == "running"
+
     def _turned(self, follower: "Session") -> bool:
         a, b = self.leader.session, follower
         return bool(a.width and b.width) and (a.width < a.height) != (b.width < b.height)
 
     def copy(self, msg: dict) -> None:
         """Do what the main screen just did on every follower, with each one's own screen size."""
-        lead = self.leader
-        if lead._closed is not None or lead.session.state != "running":
+        if not self._steering():
             return
         touchy = msg.get("t") in ("touch", "scroll", "gesture")
         for fv in list(self.followers.values()):
@@ -943,8 +946,7 @@ class Sync:
 
     def _changed(self) -> None:
         """A state or size changed, on the main phone or a follower."""
-        lead = self.leader
-        if lead._closed is not None or lead.session.state != "running":
+        if not self._steering():
             for fv in self.followers.values():      # nobody is steering: no finger stays down on a follower
                 fv.session._release(fv)
         if self._closed or self._timer is not None or (self._task is not None and not self._task.done()):

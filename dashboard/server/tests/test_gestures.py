@@ -326,6 +326,32 @@ def test_a_queued_gesture_is_not_played_on_a_phone_that_was_turned_while_it_wait
     run(body)
 
 
+def test_a_queued_gesture_is_not_played_on_a_follower_once_the_main_phone_has_stopped(stream_lab, lab, scrcpy, monkeypatch):
+    """The main screen freezes (its phone is unplugged) while a gesture is playing and another is queued. Nobody is
+    steering any more, so the follower must lift its finger and not put another one down."""
+    P1, P2, _, _ = stream_lab
+    monkeypatch.setattr(gestures, "HOLD_SECONDS", 1.5)
+    monkeypatch.setattr(stream, "RECOVER_SECONDS", 30)
+    monkeypatch.setattr(stream, "RECOVER_POLL_SECONDS", 0.2)
+
+    def downs(serial):
+        return sum(m["action"] == 0 for m in touches(scrcpy, serial))
+
+    async def body():
+        leader = await main_screen(P1)
+        await start_sync(leader, [P2])
+        await leader.send({"t": "gesture", "g": "long-press"})
+        await leader.send({"t": "gesture", "g": "long-press"})
+        assert await wait_for(lambda: downs(P2) == 1)
+        (lab["fake"] / "unplugged" / P1).touch()
+        from test_stream import until
+        await until(leader, lambda i: i == {"t": "status", "state": "waiting"}, timeout=20)
+        assert await wait_for(lambda: finished(scrcpy, P2))
+        await asyncio.sleep(2.0)                                # longer than the press: the queued one would have started
+        assert downs(P2) == 1 and finished(scrcpy, P2)
+    run(body)
+
+
 def test_turning_sync_off_in_the_middle_of_a_gesture_lifts_every_finger(stream_lab, scrcpy):
     P1, P2, _, _ = stream_lab
 
