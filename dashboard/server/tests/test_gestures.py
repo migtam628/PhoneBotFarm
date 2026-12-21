@@ -352,6 +352,29 @@ def test_a_queued_gesture_is_not_played_on_a_follower_once_the_main_phone_has_st
     run(body)
 
 
+def test_a_gesture_the_main_phone_dropped_is_not_sent_to_the_followers(stream_lab, scrcpy, monkeypatch):
+    """The main phone's queue is full, so it drops the next gesture. A follower that was sideways until now (and so
+    has an empty queue) must not play what the main phone refused."""
+    P1, P2, _, _ = stream_lab
+    monkeypatch.setattr(gestures, "HOLD_SECONDS", 3.0)       # the queue stays full for the whole test
+
+    async def body():
+        from test_stream import until
+        leader = await main_screen(P1)
+        await start_sync(leader, [P2])
+        scrcpy.rotate(P2)
+        await until_skipped(leader, P2)
+        for _ in range(stream.GESTURE_QUEUE + 1):            # the one playing and the whole queue
+            await leader.send({"t": "gesture", "g": "long-press"})
+        scrcpy.unrotate(P2)
+        await until(leader, lambda i: is_sync(i, active=[P2]), timeout=20)
+        await leader.send({"t": "gesture", "g": "swipe-up"})   # dropped by the main phone
+        await asyncio.sleep(1.0)
+        assert touches(scrcpy, P2) == []
+        assert sum(m["action"] == 0 for m in touches(scrcpy, P1)) == 1      # the main phone is still on its first press
+    run(body)
+
+
 def test_turning_sync_off_in_the_middle_of_a_gesture_lifts_every_finger(stream_lab, scrcpy):
     P1, P2, _, _ = stream_lab
 

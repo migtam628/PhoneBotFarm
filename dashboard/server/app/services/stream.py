@@ -768,7 +768,7 @@ class Session:
         if not isinstance(name, str) or name not in gestures.GESTURES:
             raise ValueError("not a gesture")
         if len(self.plays) > GESTURE_QUEUE:
-            return                                  # a button held down or a page gone wrong: the phone is busy enough
+            raise ValueError("busy")                # a button held down or a page gone wrong: the phone is busy enough, and nobody follows what it refused
         task = asyncio.get_running_loop().create_task(self.play(v, name))
         self.plays.add(task)
         task.add_done_callback(self.plays.discard)
