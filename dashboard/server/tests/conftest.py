@@ -82,6 +82,49 @@ from app import auth  # noqa: E402
 from app.main import app  # noqa: E402
 from app.services import apps, jobs, phones, schedules, uitests  # noqa: E402
 
+# ---- why a test client's event loop stopped early ----
+# Windows runs have ended a test with "This portal is not running" in TestClient's own clean-up: the thread that
+# runs the app's event loop had stopped before the test was done with it. anyio ends that loop without a word
+# whatever the reason, so these notes keep how each portal ended and explained_portal_stop() puts them in the error.
+import contextlib  # noqa: E402
+import traceback  # noqa: E402
+
+import anyio.from_thread as _from_thread  # noqa: E402
+
+PORTAL_NOTES: list[str] = []
+_real_portal_exit = _from_thread.BlockingPortal.__aexit__
+_real_portal_stop = _from_thread.BlockingPortal.stop
+
+
+async def _noting_portal_exit(self, exc_type, exc_val, exc_tb):
+    how = "".join(traceback.format_exception(exc_type, exc_val, exc_tb)) if exc_type else "no error"
+    PORTAL_NOTES.append(f"{time.monotonic():.3f} leaving the portal's loop with {how}")
+    return await _real_portal_exit(self, exc_type, exc_val, exc_tb)
+
+
+async def _noting_portal_stop(self, cancel_remaining=False):
+    PORTAL_NOTES.append(f"{time.monotonic():.3f} stop(cancel_remaining={cancel_remaining}) on thread "
+                        f"{threading.current_thread().name}, called from:\n" + "".join(traceback.format_stack(limit=8)))
+    return await _real_portal_stop(self, cancel_remaining)
+
+
+_from_thread.BlockingPortal.__aexit__ = _noting_portal_exit
+_from_thread.BlockingPortal.stop = _noting_portal_stop
+
+
+@contextlib.contextmanager
+def explained_portal_stop():
+    """Around a TestClient: if its clean-up fails because the portal already stopped, say how the portal ended."""
+    PORTAL_NOTES.clear()
+    try:
+        yield
+    except RuntimeError as e:
+        if "portal is not running" not in str(e):
+            raise
+        threads = ", ".join(t.name for t in threading.enumerate())
+        raise RuntimeError(f"{e}\nHow the portal's loop ended (oldest first):\n" + "\n".join(PORTAL_NOTES) +
+                           f"\nThreads now: {threads}") from e
+
 PASSWORD = "correct horse battery"
 
 
@@ -192,7 +235,7 @@ def client(lab):
     # Each TestClient runs its own event loop; the server only ever has one. A lock that
     # waited on an earlier test's loop can't be used on this one, so start fresh.
     phones._lock = asyncio.Lock()
-    with TestClient(app) as c:
+    with explained_portal_stop(), TestClient(app) as c:
         r = c.post("/api/login", json={"password": PASSWORD})
         assert r.status_code == 200, r.text
         c.headers["X-PF-Request"] = "1"
@@ -206,7 +249,7 @@ def client(lab):
 def anon(lab):
     auth._failures.clear()
     auth.set_password(PASSWORD)
-    with TestClient(app) as c:
+    with explained_portal_stop(), TestClient(app) as c:
         yield c
 
 
