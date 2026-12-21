@@ -11,7 +11,7 @@ are appended, decoded, as JSON lines to $FAKE/scrcpy/SERIAL.control.jsonl.
 
 Test hooks (files under $FAKE): scrcpy/SERIAL.rotate makes the phone report 256x144 instead of 144x256;
 unplugged/SERIAL makes the server exit like a dead phone;
-scrcpy/SERIAL.die makes it print that file's text and exit at once, like a crash at startup. FAKE_SCRCPY_FPS overrides the frame rate.
+scrcpy/SERIAL.die makes it print that file's text and exit at once, like a crash at startup. FAKE_SCRCPY_FPS overrides the frame rate; FAKE_SCRCPY_START_DELAY (seconds) makes the phone slow to send its first picture, like a busy CI machine.
 """
 from __future__ import annotations
 
@@ -196,6 +196,7 @@ def _stream(video: socket.socket, serial: str, options: dict[str, str]) -> int:
     def packet(flags: int, pts: int, payload: bytes) -> bytes:
         return struct.pack(">QI", flags | pts, len(payload)) + payload
 
+    time.sleep(float(os.environ.get("FAKE_SCRCPY_START_DELAY") or 0))
     video.sendall(session() + packet(CONFIG, 0, config))
     while True:
         if (F / "unplugged" / serial).exists():

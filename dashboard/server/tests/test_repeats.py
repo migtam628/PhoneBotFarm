@@ -20,6 +20,7 @@ from test_stream import devices_file, wait_for
 @pytest.fixture(autouse=True)
 def fast(monkeypatch):
     monkeypatch.setenv("FAKE_SCRCPY_FPS", "300")
+    monkeypatch.setenv("FAKE_SCRCPY_START_DELAY", "0.9")                     # a slow CI machine: a phone takes most of a second to show a picture
     monkeypatch.setattr(repeats, "MIN_EVERY", 0.2)
 
 
@@ -39,22 +40,31 @@ def taps(scrcpy, serial):
 
 # ---------- the loop ----------
 
-def test_a_repeat_plays_at_once_and_then_every_interval(stream_lab, scrcpy):
+def test_a_repeat_plays_at_once_and_does_not_wait_for_a_whole_interval_first(stream_lab, scrcpy):
+    P1 = stream_lab[0]
+
+    async def body():
+        info = await repeats.start("tap", [P1], 60)                          # a minute apart: waiting that long first would never show up in time
+        assert info["gesture"] == "tap" and info["every"] == 60 and info["serials"] == [P1]
+        assert await wait_for(lambda: taps(scrcpy, P1) >= 1, wait=10)
+        assert await wait_for(lambda: finished(scrcpy, P1))                  # and the tap was lifted again
+    run(body)
+
+
+def test_a_repeat_plays_again_every_interval(stream_lab, scrcpy):
     P1 = stream_lab[0]
 
     async def body():
         t0 = time.monotonic()
-        info = await repeats.start("tap", [P1], 0.6)
-        assert info["gesture"] == "tap" and info["every"] == 0.6 and info["serials"] == [P1]
+        await repeats.start("tap", [P1], 1.0)
         seen = {}                                                            # when the phone had been tapped n times
-        while len(seen) < 3 and time.monotonic() - t0 < 8:
+        while len(seen) < 3 and time.monotonic() - t0 < 15:
             for n in (1, 2, 3):
                 if n not in seen and taps(scrcpy, P1) >= n:
                     seen[n] = time.monotonic()
             await asyncio.sleep(0.02)
         assert len(seen) == 3
-        assert seen[1] - t0 < 0.6                                            # the first one is not made to wait for a whole interval
-        assert 0.4 <= seen[3] - seen[2] <= 0.9                               # then one about every 0.6 s
+        assert 0.6 <= seen[3] - seen[2] <= 1.6                               # one about every second, however long the first one took to start
         assert await wait_for(lambda: finished(scrcpy, P1))                  # and each tap was lifted again
         [r] = repeats.listing()
         assert r["runs"] >= 2 and r["last"]["ok"] == 1 and r["last"]["total"] == 1
@@ -122,7 +132,8 @@ def test_a_run_never_starts_while_the_one_before_is_still_playing(stream_lab, sc
 
     async def body():
         await repeats.start("long-press", [P1], 0.2)                           # asks for a run far more often than one takes
-        await asyncio.sleep(2.6)
+        assert await wait_for(lambda: len(touches(scrcpy, P1)) >= 4, wait=15)  # two presses, however long the phone took to start
+        await asyncio.sleep(1.0)                                               # and a little longer, in case a second press starts too soon
         acts = [m["action"] for m in touches(scrcpy, P1)]
         assert 4 <= len(acts) <= 8
         assert all(acts[i] == i % 2 for i in range(len(acts)))                 # down, up, down, up: never two fingers
@@ -149,7 +160,7 @@ def test_stop_all_stops_every_repeat(stream_lab, scrcpy):
     async def body():
         await repeats.start("tap", [P1], 0.3)
         await repeats.start("tap", [P2], 0.3)
-        await asyncio.sleep(0.5)
+        assert await wait_for(lambda: taps(scrcpy, P1) >= 1 and taps(scrcpy, P2) >= 1, wait=15)   # both phones have been tapped
         await repeats.stop_all()
         assert repeats.listing() == []
         assert await wait_for(lambda: finished(scrcpy, P1) and finished(scrcpy, P2))
