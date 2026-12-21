@@ -13,9 +13,11 @@ def test_a_portal_that_stopped_early_is_explained_in_the_error():
     with pytest.raises(RuntimeError, match="portal is not running") as caught:
         with explained_portal_stop():
             with TestClient(FastAPI()) as c:
-                c.portal.call(c.portal.stop)       # the portal ends before the client is done with it
+                # The portal ends before the client is done with it. cancel_remaining matters: without it the
+                # app's lifespan task keeps the loop thread alive, and the client then waits for it forever.
+                c.portal.call(c.portal.stop, True)
     text = str(caught.value)
-    assert "stop(cancel_remaining=False)" in text
+    assert "stop(cancel_remaining=True)" in text
     assert "leaving the portal's loop" in text and "no error" in text
 
 
