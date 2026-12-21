@@ -13,12 +13,26 @@ here=$(cd "$(dirname "$0")" && pwd)
 out=${1:-$HOME/Applications}
 [ "$(uname -s)" = Darwin ] || { echo "This script is for macOS." >&2; exit 2; }
 
-if ! command -v cargo >/dev/null 2>&1 && [ -x "$HOME/.cargo/bin/cargo" ]; then export PATH="$HOME/.cargo/bin:$PATH"; fi
-if ! command -v cargo >/dev/null 2>&1; then
-  echo "Rust isn't installed. Install it with this command, then run this script again:" >&2
-  echo "  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh" >&2
-  exit 1
+# rust: begin
+# A Rust that starts: cargo and rustc both run. The one on the PATH is used when it does, otherwise rustup's in ~/.cargo/bin.
+# (A Homebrew Rust whose LLVM was removed has a cargo on the PATH, but its rustc aborts the moment it starts.)
+rust_runs() { local d=${1:+$1/}; "${d}cargo" --version >/dev/null 2>&1 && "${d}rustc" -vV >/dev/null 2>&1; }
+if ! rust_runs; then
+  if rust_runs "$HOME/.cargo/bin"; then
+    export PATH="$HOME/.cargo/bin:$PATH"
+  elif command -v cargo >/dev/null 2>&1 || [ -x "$HOME/.cargo/bin/cargo" ]; then
+    broken=$(command -v cargo 2>/dev/null || echo "$HOME/.cargo/bin/cargo")
+    echo "The Rust at $broken doesn't start ($( { rustc -vV 2>&1 || true; } | head -n 1 ))." >&2
+    echo "Reinstall it, or install Rust with rustup, then run this script again:" >&2
+    echo "  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh" >&2
+    exit 1
+  else
+    echo "Rust isn't installed. Install it with this command, then run this script again:" >&2
+    echo "  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh" >&2
+    exit 1
+  fi
 fi
+# rust: end
 if ! xcode-select -p >/dev/null 2>&1; then
   echo "Apple's command-line tools aren't installed. Run: xcode-select --install, then run this script again." >&2
   exit 1
