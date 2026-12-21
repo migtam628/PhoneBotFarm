@@ -4,7 +4,7 @@
 //! the dashboard's own address.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use phonebotfarm_core as pf;
 use tauri::image::Image;
@@ -47,6 +47,16 @@ struct Rows {
 
 struct Shared {
     state: Mutex<pf::DashboardState>,
+    /// Whether the page in the open dashboard window has loaded, and when to load it again if it has not.
+    page: Mutex<Option<pf::PageLoad>>,
+    /// Where the page's waiting times are measured from.
+    started: Instant,
+}
+
+impl Shared {
+    fn now(&self) -> Duration {
+        self.started.elapsed()
+    }
 }
 
 /// Reads the installer's definition of the dashboard service and asks the dashboard if it is up.
@@ -154,9 +164,32 @@ fn follow_port(app: &AppHandle, port: u16) {
     }
 }
 
+/// Loads the dashboard into the open window again, whatever the window thinks it is showing. A page that could not be
+/// reached leaves the window blank and nothing else will ever ask it to load again.
+fn load_again(app: &AppHandle, port: u16) {
+    let Some(window) = app.get_webview_window("dashboard") else {
+        return;
+    };
+    if let Ok(address) = pf::dashboard_url(port).parse::<tauri::Url>() {
+        let _ = window.navigate(address);
+    }
+}
+
 fn open_dashboard(app: &AppHandle, shared: &Arc<Shared>, port: u16, full_screen: bool) {
     if let Some(window) = app.get_webview_window("dashboard") {
-        follow_port(app, port);
+        // A window whose page never loaded (the dashboard was restarting when it opened) tries again when it is asked
+        // for; a window that works is only brought forward.
+        let again = shared
+            .page
+            .lock()
+            .unwrap()
+            .as_mut()
+            .is_some_and(|page| page.reopen(shared.now()));
+        if again {
+            load_again(app, port);
+        } else {
+            follow_port(app, port);
+        }
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -169,6 +202,9 @@ fn open_dashboard(app: &AppHandle, shared: &Arc<Shared>, port: u16, full_screen:
     let app = app.clone();
     let shared = shared.clone();
     tauri::async_runtime::spawn(async move {
+        let for_navigation = shared.clone();
+        let for_load = shared.clone();
+        *shared.page.lock().unwrap() = Some(pf::PageLoad::opened(shared.now(), true));
         let built = tauri::WebviewWindowBuilder::new(
             &app,
             "dashboard",
@@ -179,7 +215,28 @@ fn open_dashboard(app: &AppHandle, shared: &Arc<Shared>, port: u16, full_screen:
         .min_inner_size(480.0, 600.0)
         .fullscreen(full_screen)
         // The dashboard's own address, on whatever port it is on now (not the port it had when the window opened).
-        .on_navigation(move |to| pf::allows_navigation(to, shared.state.lock().unwrap().port()))
+        .on_navigation(move |to| {
+            pf::allows_navigation(to, for_navigation.state.lock().unwrap().port())
+        })
+        // The page only counts as loaded once it says so (macOS says nothing at all when the dashboard could not be
+        // reached; Windows says "finished" for the error page too, so it is believed only while the dashboard answers).
+        .on_page_load(move |_window, payload| {
+            if !matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                return;
+            }
+            let port = for_load.state.lock().unwrap().port();
+            if !pf::allows_navigation(payload.url(), port) {
+                return;
+            }
+            let for_load = for_load.clone();
+            std::thread::spawn(move || {
+                if pf::dashboard_answers(port, Duration::from_secs(2)) {
+                    if let Some(page) = for_load.page.lock().unwrap().as_mut() {
+                        page.finished();
+                    }
+                }
+            });
+        })
         .build();
         match built {
             Ok(window) => {
@@ -301,6 +358,8 @@ fn set_up_or_update(app: &AppHandle) {
 pub fn run() {
     let shared = Arc::new(Shared {
         state: Mutex::new(pf::DashboardState::NotSetUp),
+        page: Mutex::new(None),
+        started: Instant::now(),
     });
     let for_setup = shared.clone();
 
@@ -395,6 +454,20 @@ pub fn run() {
                 apply(&handle, &rows, &tray, state);
                 if let pf::DashboardState::Running { port } = state {
                     follow_port(&handle, port);
+                }
+                // An open window whose page never loaded is loaded again while the dashboard answers: when it
+                // comes back after a restart, and every so often after that, a few times.
+                if handle.get_webview_window("dashboard").is_some() {
+                    let up = matches!(state, pf::DashboardState::Running { .. });
+                    let again = watcher
+                        .page
+                        .lock()
+                        .unwrap()
+                        .as_mut()
+                        .is_some_and(|page| page.watch(up, watcher.now()));
+                    if let (true, pf::DashboardState::Running { port }) = (again, state) {
+                        load_again(&handle, port);
+                    }
                 }
                 std::thread::sleep(POLL_EVERY);
             });

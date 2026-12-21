@@ -18,6 +18,13 @@ The dashboard keeps running as a boot service whether or not this app is open. T
 The window is a plain web view of `http://localhost:PORT/`. It may only show that address, and it has no access to
 the app's commands, so the dashboard's web page can't do anything to your Mac that a browser tab couldn't.
 
+If the window opens while the dashboard is restarting (an update does that), its page cannot load and the window stays
+blank. The app notices a page that has not finished loading and loads it again: when the dashboard answers again, every
+10 seconds after that (5 loads in all), and at once when you choose **Open dashboard** on the blank window. A page that has
+loaded is left alone. The rule is `PageLoad` in `core/src/lib.rs`, with tests; the window code that uses it cannot be
+tested without a screen, so check it by hand: open the window, run **Restart dashboard…**, and the window should fill in by
+itself once the dashboard is back.
+
 ## Install it on the Mac that hosts the lab
 
 One command installs (or updates) the dashboard, the menu-bar app and this app, with no questions except your Mac password:
