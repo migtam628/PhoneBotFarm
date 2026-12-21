@@ -137,6 +137,11 @@ jobs:
           chmod -R u+w "$RUNNER_TEMP/readonly"
       - name: A Rust on the PATH that does not start (Homebrew's, after its LLVM was removed) is passed over for rustup's
         run: |
+          # Give this runner a rustup-style ~/.cargo/bin (its Rust lives somewhere else), as on a Mac that used rustup.
+          echo "this runner's Rust: $(command -v cargo) and $(command -v rustc)"
+          mkdir -p "$HOME/.cargo/bin"
+          for t in cargo rustc; do [ -e "$HOME/.cargo/bin/$t" ] || ln -s "$(command -v $t)" "$HOME/.cargo/bin/$t"; done
+          "$HOME/.cargo/bin/rustc" -vV
           mkdir "$RUNNER_TEMP/brokenrust"
           printf '#!/bin/bash\necho "cargo 1.82.0"\n' > "$RUNNER_TEMP/brokenrust/cargo"
           printf '#!/bin/bash\necho "dyld: Library not loaded: /usr/local/opt/llvm/lib/libLLVM.dylib" >&2\nkill -ABRT $$\n' > "$RUNNER_TEMP/brokenrust/rustc"
