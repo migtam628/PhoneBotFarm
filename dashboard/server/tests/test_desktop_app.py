@@ -306,7 +306,7 @@ class Desktop:
         self.calls_file = tmp_path / "calls"
         self.scratch = tmp_path / "scratch"
         self.kw = dict(mode=1, installed=False, old_copy=False, running=False, build_ok=True, cargo=True, clt=True,
-                       rustup="ok", arch="arm64", dry_run=0)
+                       rustup="ok", rustup_rust=False, arch="arm64", dry_run=0)
         self.kw.update(kw)
 
     @property
@@ -337,13 +337,23 @@ class Desktop:
         tool(tools / "pkill", f'echo "pkill $*" >> "{calls}"\n')
         tool(tools / "open", f'echo "open $*" >> "{calls}"\n')
         tool(tools / "xcode-select", f"exit {0 if k['clt'] else 1}\n")
-        if k["cargo"]:
+        if k["cargo"] == "broken":      # Homebrew's Rust after its LLVM was removed: cargo starts, rustc aborts when it does
+            tool(tools / "cargo", 'echo "cargo 1.82.0"\n')
+            tool(tools / "rustc", 'echo "dyld: Library not loaded: /usr/local/opt/llvm/lib/libLLVM.dylib" >&2\nkill -ABRT $$\n')
+        elif k["cargo"]:
             tool(tools / "cargo", "exit 0\n")
+            tool(tools / "rustc", "exit 0\n")
+        if k["rustup_rust"]:            # Rust installed earlier by rustup, in ~/.cargo/bin
+            (self.home / ".cargo" / "bin").mkdir(parents=True, exist_ok=True)
+            tool(self.home / ".cargo" / "bin" / "cargo", "exit 0\n")
+            tool(self.home / ".cargo" / "bin" / "rustc", "exit 0\n")
         # Rust's installer: a fake rustup-init, its published checksum, and a curl that serves both
         fake_init = tmp / "fake-rustup-init"
         tool(fake_init, f'echo "rustup-init $*" >> "{calls}"\n' + (
             'exit 1\n' if k["rustup"] == "fails" else
-            'mkdir -p "$HOME/.cargo/bin"\nprintf "#!/bin/bash\\nexit 0\\n" > "$HOME/.cargo/bin/cargo"\nchmod +x "$HOME/.cargo/bin/cargo"\n'))
+            'mkdir -p "$HOME/.cargo/bin"\nprintf "#!/bin/bash\\nexit 0\\n" > "$HOME/.cargo/bin/cargo"\n'
+            f'printf "#!/bin/bash\\nexit {134 if k["rustup"] == "broken" else 0}\\n" > "$HOME/.cargo/bin/rustc"\n'
+            'chmod +x "$HOME/.cargo/bin/cargo" "$HOME/.cargo/bin/rustc"\n'))
         good = hashlib.sha256(fake_init.read_bytes()).hexdigest()
         sha = tmp / "fake-rustup-init.sha256"
         sha.write_text(f"{'0' * 64 if k['rustup'] == 'bad_checksum' else good} *./rustup-init\n", encoding="utf-8")
@@ -367,6 +377,7 @@ ok()   {{ echo "OK $*"; }}
 warn() {{ echo "WARN $*"; WARNINGS+=("$*"); }}
 sudo() {{ "$@"; }}
 {helpers}
+{installer_function("rust_runs")}
 {installer_function("install_rust")}
 {installer_function("step_desktop")}
 step_desktop
@@ -442,6 +453,40 @@ def test_an_intel_mac_gets_the_intel_rust_installer(tmp_path):
 
 
 @needs_bash
+def test_a_rust_on_the_path_that_does_not_start_is_replaced_by_one_fetched_into_the_users_cargo_folder(tmp_path):
+    """Homebrew's Rust with its LLVM removed has a cargo on the PATH, but rustc aborts. That used to stop the app building."""
+    d = Desktop(tmp_path, cargo="broken").run()
+    assert d.result.returncode == 0 and "DONE" in d.result.stdout and "WARN" not in d.result.stdout, d.out
+    assert "doesn't start" in d.result.stdout, f"it should say why it is fetching Rust when there is one already: {d.out}"
+    base = "https://static.rust-lang.org/rustup/dist/aarch64-apple-darwin"
+    assert d.calls[:3] == [f"curl {base}/rustup-init", f"curl {base}/rustup-init.sha256",
+                           "rustup-init -y --profile minimal --no-modify-path"], d.calls
+    assert d.calls[3] == d.build_call(), "and the app is built with it"
+
+
+@needs_bash
+def test_a_working_rust_from_rustup_is_used_when_the_one_on_the_path_does_not_start(tmp_path):
+    d = Desktop(tmp_path, cargo="broken", rustup_rust=True).run()
+    assert d.result.returncode == 0 and "WARN" not in d.result.stdout, d.out
+    assert d.calls == [d.build_call(), f"open {d.app}"], f"nothing to download, then a first install opens the app: {d.calls}"
+
+
+@needs_bash
+def test_a_rust_that_is_not_on_the_path_but_works_in_the_cargo_folder_is_enough(tmp_path):
+    d = Desktop(tmp_path, cargo=False, rustup_rust=True).run()
+    assert d.result.returncode == 0 and d.calls == [d.build_call(), f"open {d.app}"], (d.out, d.calls)
+
+
+@needs_bash
+def test_a_fetched_rust_that_does_not_start_is_a_warning_and_nothing_is_built(tmp_path):
+    d = Desktop(tmp_path, cargo=False, rustup="broken").run()
+    assert d.result.returncode == 0 and "DONE" in d.result.stdout and "WARN" in d.result.stdout, d.out
+    assert "doesn't start" in d.result.stdout, d.out
+    assert not any(c.startswith("build") for c in d.calls), d.calls
+    assert not list(d.scratch.iterdir())
+
+
+@needs_bash
 def test_a_rust_installer_that_does_not_match_its_checksum_is_never_run(tmp_path):
     d = Desktop(tmp_path, cargo=False, rustup="bad_checksum").run()
     assert d.result.returncode == 0 and "DONE" in d.result.stdout, d.out
@@ -498,3 +543,69 @@ def test_the_desktop_app_goes_where_the_swift_app_goes_and_the_build_script_take
     assert installer_var("APP_PATH").rsplit("/", 1)[0] == installer_var("DESKTOP_APP_PATH").rsplit("/", 1)[0]
     build = (DESKTOP / "build-mac.sh").read_text(encoding="utf-8")
     assert re.search(r'^out=\$\{1:-\$HOME/Applications\}$', build, re.M), "the installer passes the folder to build into as the first argument"
+
+
+# ---- desktop/build-mac.sh picks a Rust that starts: the PATH's, else rustup's in ~/.cargo/bin ----
+
+def build_script_rust_block() -> str:
+    script = (DESKTOP / "build-mac.sh").read_text(encoding="utf-8")
+    m = re.search(r"^# rust: begin\n(.*?)^# rust: end\n", script, re.M | re.S)
+    assert m, "build-mac.sh must mark the part that picks the Rust (# rust: begin ... # rust: end)"
+    return m.group(1)
+
+
+def run_rust_block(tmp_path, on_path: str, in_cargo_folder: str):
+    """Run the build script's Rust-picking lines with stand-ins. on_path / in_cargo_folder: 'works', 'broken' or 'none'."""
+    tools, home = tmp_path / "tools", tmp_path / "home"
+    cargo_bin = home / ".cargo" / "bin"
+    for d in (tools, cargo_bin):
+        d.mkdir(parents=True, exist_ok=True)
+
+    def put(folder: Path, mode: str, tag: str):
+        if mode == "none":
+            return
+        (folder / "cargo").write_text(f"#!/bin/bash\necho {tag}-cargo\n", encoding="utf-8")
+        (folder / "rustc").write_text("#!/bin/bash\n" + ("echo dyld: Library not loaded >&2\nkill -ABRT $$\n" if mode == "broken"
+                                                          else f"echo {tag}-rustc\n"), encoding="utf-8")
+        for n in ("cargo", "rustc"):
+            (folder / n).chmod(0o755)
+
+    put(tools, on_path, "path")
+    put(cargo_bin, in_cargo_folder, "rustup")
+    harness = f"""set -Eeuo pipefail
+{build_script_rust_block()}
+echo "cargo=$(command -v cargo) rustc=$(rustc -vV)"
+"""
+    return subprocess.run(["bash", "-c", harness], capture_output=True, text=True, timeout=60,
+                          env={"PATH": f"{tools}:/usr/bin:/bin", "HOME": str(home)})
+
+
+@needs_bash
+def test_the_build_uses_the_rust_on_the_path_when_it_starts(tmp_path):
+    r = run_rust_block(tmp_path, on_path="works", in_cargo_folder="works")
+    assert r.returncode == 0 and f"cargo={tmp_path}/tools/cargo rustc=path-rustc" in r.stdout, (r.stdout, r.stderr)
+
+
+@needs_bash
+def test_the_build_uses_rustups_rust_when_the_one_on_the_path_does_not_start(tmp_path):
+    r = run_rust_block(tmp_path, on_path="broken", in_cargo_folder="works")
+    assert r.returncode == 0 and f"cargo={tmp_path}/home/.cargo/bin/cargo rustc=rustup-rustc" in r.stdout, (r.stdout, r.stderr)
+
+
+@needs_bash
+def test_the_build_uses_rustups_rust_when_there_is_none_on_the_path(tmp_path):
+    r = run_rust_block(tmp_path, on_path="none", in_cargo_folder="works")
+    assert r.returncode == 0 and "rustc=rustup-rustc" in r.stdout, (r.stdout, r.stderr)
+
+
+@needs_bash
+def test_the_build_names_the_rust_that_does_not_start_when_there_is_no_other(tmp_path):
+    r = run_rust_block(tmp_path, on_path="broken", in_cargo_folder="none")
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert f"{tmp_path}/tools/cargo" in r.stderr and "doesn't start" in r.stderr and "rustup" in r.stderr, r.stderr
+
+
+@needs_bash
+def test_the_build_says_so_when_there_is_no_rust_at_all(tmp_path):
+    r = run_rust_block(tmp_path, on_path="none", in_cargo_folder="none")
+    assert r.returncode == 1 and "Rust isn't installed" in r.stderr, (r.stdout, r.stderr)

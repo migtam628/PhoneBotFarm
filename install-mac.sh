@@ -592,6 +592,13 @@ step_app() {
   if [ "$ASSUME_YES" != 1 ] && has_tty; then open "$APP_PATH" >/dev/null 2>&1 || true; fi
 }
 
+# A Rust that starts: cargo and rustc both run, from the folder given or, without one, from the PATH. A Homebrew Rust
+# whose LLVM was removed has a cargo on the PATH, but its rustc aborts the moment it starts, so "cargo exists" isn't enough.
+rust_runs() {
+  local d=${1:+$1/}
+  "${d}cargo" --version >/dev/null 2>&1 && "${d}rustc" -vV >/dev/null 2>&1
+}
+
 # Rust, which the desktop app is built with: rustup's own installer for this Mac's CPU, checked against the checksum Rust
 # publishes next to it, installed into ~/.cargo and ~/.rustup. Your shell profile is left alone (build-mac.sh finds
 # ~/.cargo/bin by itself). Returns 1, after saying why, when Rust can't be had.
@@ -638,7 +645,14 @@ step_desktop() {
     warn "The desktop app needs Apple's command-line tools to build. Run: xcode-select --install, then run this installer again (or skip the app with --no-desktop)."
     return
   fi
-  if ! have cargo && [ ! -x "$HOME/.cargo/bin/cargo" ]; then install_rust || return 0; fi
+  if ! rust_runs && ! rust_runs "$HOME/.cargo/bin"; then
+    if have cargo; then info "The Rust on this Mac ($(command -v cargo)) doesn't start, so the installer adds its own copy in ~/.cargo and leaves that one alone."; fi
+    install_rust || return 0
+    if [ "$DRY_RUN" != 1 ] && ! rust_runs "$HOME/.cargo/bin"; then
+      warn "The Rust that was just installed doesn't start, so the desktop app wasn't built. Details: $LOG.detail"
+      return 0
+    fi
+  fi
   [ -d "$DESKTOP_APP_PATH" ] && had=1
   pgrep -f "PhoneBotFarm Desktop.app/$exe" >/dev/null 2>&1 && was_running=1
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/phonebotfarm-desktop.XXXXXX")
