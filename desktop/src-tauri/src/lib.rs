@@ -178,18 +178,23 @@ fn load_again(app: &AppHandle, port: u16) {
 fn open_dashboard(app: &AppHandle, shared: &Arc<Shared>, port: u16, full_screen: bool) {
     if let Some(window) = app.get_webview_window("dashboard") {
         // A window whose page never loaded (the dashboard was restarting when it opened) tries again when it is asked
-        // for; a window that works is only brought forward.
-        let again = shared
-            .page
-            .lock()
-            .unwrap()
-            .as_mut()
-            .is_some_and(|page| page.reopen(shared.now()));
-        if again {
-            load_again(app, port);
-        } else {
-            follow_port(app, port);
-        }
+        // for; a window that works is only brought forward. The check of the dashboard is off the menu's thread.
+        let app = app.clone();
+        let shared = shared.clone();
+        std::thread::spawn(move || {
+            let up = pf::dashboard_answers(port, Duration::from_secs(2));
+            let again = shared
+                .page
+                .lock()
+                .unwrap()
+                .as_mut()
+                .is_some_and(|page| page.reopen(up, shared.now()));
+            if again {
+                load_again(&app, port);
+            } else {
+                follow_port(&app, port);
+            }
+        });
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -204,7 +209,13 @@ fn open_dashboard(app: &AppHandle, shared: &Arc<Shared>, port: u16, full_screen:
     tauri::async_runtime::spawn(async move {
         let for_navigation = shared.clone();
         let for_load = shared.clone();
-        *shared.page.lock().unwrap() = Some(pf::PageLoad::opened(shared.now(), true));
+        // Whether the dashboard answers as the window starts loading decides whether its "finished" can be believed.
+        let up = tauri::async_runtime::spawn_blocking(move || {
+            pf::dashboard_answers(port, Duration::from_secs(2))
+        })
+        .await
+        .unwrap_or(false);
+        *shared.page.lock().unwrap() = Some(pf::PageLoad::opened(shared.now(), up));
         let built = tauri::WebviewWindowBuilder::new(
             &app,
             "dashboard",
@@ -219,7 +230,8 @@ fn open_dashboard(app: &AppHandle, shared: &Arc<Shared>, port: u16, full_screen:
             pf::allows_navigation(to, for_navigation.state.lock().unwrap().port())
         })
         // The page only counts as loaded once it says so (macOS says nothing at all when the dashboard could not be
-        // reached; Windows says "finished" for the error page too, so it is believed only while the dashboard answers).
+        // reached; Windows says "finished" for the error page too, so PageLoad believes it only if the dashboard
+        // answered both when the load began and when it finished).
         .on_page_load(move |_window, payload| {
             if !matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
                 return;
@@ -230,10 +242,9 @@ fn open_dashboard(app: &AppHandle, shared: &Arc<Shared>, port: u16, full_screen:
             }
             let for_load = for_load.clone();
             std::thread::spawn(move || {
-                if pf::dashboard_answers(port, Duration::from_secs(2)) {
-                    if let Some(page) = for_load.page.lock().unwrap().as_mut() {
-                        page.finished();
-                    }
+                let up = pf::dashboard_answers(port, Duration::from_secs(2));
+                if let Some(page) = for_load.page.lock().unwrap().as_mut() {
+                    page.finished(up);
                 }
             });
         })
