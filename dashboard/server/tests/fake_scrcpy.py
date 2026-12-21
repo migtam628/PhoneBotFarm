@@ -11,7 +11,7 @@ are appended, decoded, as JSON lines to $FAKE/scrcpy/SERIAL.control.jsonl.
 
 Test hooks (files under $FAKE): scrcpy/SERIAL.rotate makes the phone report 256x144 instead of 144x256;
 unplugged/SERIAL makes the server exit like a dead phone;
-scrcpy/SERIAL.die makes it print that file's text and exit at once, like a crash at startup. FAKE_SCRCPY_FPS overrides the frame rate; FAKE_SCRCPY_START_DELAY (seconds) makes the phone slow to send its first picture, like a busy CI machine.
+scrcpy/SERIAL.die makes it print that file's text and exit at once, like a crash at startup. FAKE_SCRCPY_FPS overrides the frame rate; FAKE_SCRCPY_START_DELAY (seconds) makes the phone slow to send its first picture, like a busy CI machine; FAKE_SCRCPY_RECORD_DELAY (seconds) makes it slow to write down each control message it received, so a test that looks at the record without waiting for it fails every time instead of now and then.
 """
 from __future__ import annotations
 
@@ -80,6 +80,7 @@ def _read_n(sock: socket.socket, n: int) -> bytes:
 
 
 def _record(serial: str, msg: dict) -> None:
+    time.sleep(float(os.environ.get("FAKE_SCRCPY_RECORD_DELAY") or 0))
     path = F / "scrcpy" / f"{serial}.control.jsonl"
     with open(path, "a", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(msg, ensure_ascii=False) + "\n")
