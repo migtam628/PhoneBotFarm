@@ -88,10 +88,12 @@ from app.services import apps, jobs, phones, schedules, uitests  # noqa: E402
 # whatever the reason, so these notes keep how each portal ended and explained_portal_stop() puts them in the error.
 import contextlib  # noqa: E402
 import traceback  # noqa: E402
+import warnings  # noqa: E402
 
 import anyio.from_thread as _from_thread  # noqa: E402
 
 PORTAL_NOTES: list[str] = []
+ON_WINDOWS = sys.platform == "win32"
 _real_portal_exit = _from_thread.BlockingPortal.__aexit__
 _real_portal_stop = _from_thread.BlockingPortal.stop
 
@@ -112,15 +114,32 @@ _from_thread.BlockingPortal.__aexit__ = _noting_portal_exit
 _from_thread.BlockingPortal.stop = _noting_portal_stop
 
 
+# The one ending that is not ours to fix: asyncio's Windows (Proactor) loop dies in its own socket polling, while the
+# test client shuts down. A socket read is aborted (WinError 995), then the loop fails again marking that read's
+# future done. Every piece of that must be in one note, so any other way of ending still fails the test.
+_WINDOWS_LOOP_CRASH = ("windows_events.py", "WinError 995", "f.set_exception(e)", "asyncio.exceptions.InvalidStateError")
+
+
+def is_known_windows_loop_crash(note: str) -> bool:
+    return all(piece in note for piece in _WINDOWS_LOOP_CRASH)
+
+
 @contextlib.contextmanager
 def explained_portal_stop():
-    """Around a TestClient: if its clean-up fails because the portal already stopped, say how the portal ended."""
+    """Around a TestClient: if its clean-up fails because the portal already stopped, say how the portal ended.
+
+    On Windows, the one known crash of asyncio's own loop (see above) is let through with a warning that carries
+    the whole note: it happens after the test has finished, and the test's own result stands."""
     PORTAL_NOTES.clear()
     try:
         yield
     except RuntimeError as e:
         if "portal is not running" not in str(e):
             raise
+        if ON_WINDOWS and any(is_known_windows_loop_crash(n) for n in PORTAL_NOTES):
+            warnings.warn("asyncio's Windows event loop crashed while the test client shut down, after the test "
+                          "had finished (known, ignored):\n" + "\n".join(PORTAL_NOTES), RuntimeWarning, stacklevel=2)
+            return
         threads = ", ".join(t.name for t in threading.enumerate())
         raise RuntimeError(f"{e}\nHow the portal's loop ended (oldest first):\n" + "\n".join(PORTAL_NOTES) +
                            f"\nThreads now: {threads}") from e
