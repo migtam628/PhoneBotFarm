@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  gestureMsg,
   keyMsg,
   parseEvent,
   parseFrame,
@@ -105,4 +106,8 @@ test("the messages are the JSON the server reads", () => {
 
 test("positions are trimmed to four decimals, which is finer than any screen", () => {
   assert.deepEqual(JSON.parse(touchMsg("move", 0, 1 / 3, 2 / 3)), { t: "touch", a: "move", id: 0, x: 0.3333, y: 0.6667 });
+});
+
+test("a gesture is one small message naming it", () => {
+  assert.deepEqual(JSON.parse(gestureMsg("swipe-up")), { t: "gesture", g: "swipe-up" });
 });

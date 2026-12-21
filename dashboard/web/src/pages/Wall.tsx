@@ -4,6 +4,7 @@ import { navigate } from "../App";
 import { useTabVisible } from "../components/StreamCanvas";
 import { useLiveTiles } from "../components/useLiveTiles";
 import WallTile from "../components/WallTile";
+import GestureMenu from "../components/GestureMenu";
 import { useElementSize } from "../components/useElementSize";
 import ViewSwitch from "../components/ViewSwitch";
 import ScreenBar from "../components/ScreenBar";
@@ -57,6 +58,7 @@ export default function WallView() {
       <span className="mr-2 text-muted" role="status">
         {data ? `${phones.length} ${phones.length === 1 ? "phone" : "phones"}, ${tiles.live.size} live` : "Loading phones…"}
       </span>
+      <GestureMenu serials={[...tickedSet]} />
       <button className="btn" disabled={!support.ok} title={support.ok ? "Stop the live video; still pictures stay" : support.message} onClick={() => setPaused((p) => !p)}>
         {paused ? "Resume live wall" : "Pause live wall"}
       </button>
