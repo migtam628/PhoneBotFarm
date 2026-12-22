@@ -9,7 +9,7 @@ import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -103,6 +103,35 @@ async def login(body: Login, request: Request):
     resp = JSONResponse({"ok": True})
     resp.set_cookie(auth.COOKIE, auth.make_token(), max_age=auth.SESSION_SECONDS, httponly=True,
                     samesite="strict", secure=request.url.scheme == "https", path="/")
+    return resp
+
+
+class KioskKey(BaseModel):
+    key: str
+
+
+@app.post("/api/kiosk/ticket")
+async def kiosk_ticket(body: KioskKey, request: Request):
+    """The monitor's launcher trades its key for a ticket. With no key file on this host the route does not exist."""
+    if not auth.kiosk_key():
+        raise HTTPException(404, "Not found.")
+    who = "kiosk:" + (request.client.host if request.client else "?")  # its own count: wrong keys don't lock out passwords
+    auth.throttle(who)
+    if not auth.kiosk_key_matches(body.key):
+        auth.record_failure(who)
+        raise HTTPException(401, "Wrong key.")
+    return {"ticket": auth.issue_kiosk_ticket()}
+
+
+@app.get("/api/kiosk/enter")
+async def kiosk_enter(request: Request, ticket: str = ""):
+    """The monitor's browser opens this with a ticket: a good one signs it in and shows the Screen page, anything else
+    shows the ordinary front page (and so the sign-in page), telling nothing about why."""
+    if not auth.use_kiosk_ticket(ticket):
+        return RedirectResponse("/", status_code=303)
+    resp = RedirectResponse("/screen", status_code=303)
+    resp.set_cookie(auth.COOKIE, auth.make_token(auth.KIOSK_SESSION_SECONDS), max_age=auth.KIOSK_SESSION_SECONDS,
+                    httponly=True, samesite="strict", secure=request.url.scheme == "https", path="/")
     return resp
 
 

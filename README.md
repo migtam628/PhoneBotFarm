@@ -90,13 +90,18 @@ Then restart (the installer offers). What `--kiosk` sets up:
 |---|---|
 | Logs in by itself | `AutomaticLoginEnable` and `AutomaticLogin` for the lab user in `/etc/gdm3/custom.conf`. Your original file is kept next to it as `custom.conf.phonebotfarm-orig` |
 | Screen stays on | System-wide GNOME defaults in `/etc/dconf/db/local.d/50-phonebotfarm-kiosk`: no screen blanking, no lock screen, no dimming, no suspend, no pop-up banners |
-| Opens the dashboard | `/usr/local/bin/pf-kiosk` waits for the dashboard to answer, then opens it full screen in Firefox (or Chromium or Chrome if that's what is installed). A startup entry in the lab user's `~/.config/autostart` runs it at login |
+| Opens the dashboard | `/usr/local/bin/pf-kiosk` waits for the dashboard to answer, signs the monitor in (below), then opens it full screen in Firefox (or Chromium or Chrome if that's what is installed). A startup entry in the lab user's `~/.config/autostart` runs it at login |
+| Signs the monitor in | A key in `/var/lib/phonebotfarm/kiosk.key`, readable only by the lab user. Without it the dashboard has no monitor sign-in at all |
 
 It opens the Screen page, `http://localhost:8080/screen` (your port), not the host's address: the browser only uses its fast video path on `localhost`. A browser window that fills the screen turns the dashboard's full-screen layout on by itself, but only on the Screen page, which is why that page is the one it opens. From other computers, use `http://HOST-IP:8080` as before.
 
+**How the monitor signs in.** The dashboard asks for its password, and a normal sign-in lasts 12 hours, so a monitor nobody types on would show the sign-in page after every restart. Instead, at login `pf-kiosk` sends the key to the dashboard (in the request body, never on a command line) and gets back a ticket that works once and runs out after a minute. The browser opens the page for that ticket, and the dashboard signs the monitor in for **30 days**. Your password and its 12-hour sign-in are unchanged, and a wrong key counts against its own limit of 5 tries in 5 minutes, so it can't lock you out. A reboot, or logging out and in, gives a fresh 30 days.
+
+The trade-off: anyone sitting at that computer, or running as the lab user, gets into the dashboard without the password. That was already true of someone at its keyboard, but it's the one thing this adds. Changing the dashboard password signs the monitor out too, so restart the host (or log out and in) to sign it in again.
+
 Only the Ubuntu installer has it. If the host has no desktop (`/etc/gdm3/custom.conf` is missing), the installer says so and changes nothing; install Ubuntu Desktop and run it again. It's safe to run again.
 
-**Undo it:** delete `~/.config/autostart/phonebotfarm-kiosk.desktop`, `/usr/local/bin/pf-kiosk` and `/etc/dconf/db/local.d/50-phonebotfarm-kiosk`, run `sudo dconf update`, and copy `/etc/gdm3/custom.conf.phonebotfarm-orig` back over `/etc/gdm3/custom.conf`.
+**Undo it:** delete `~/.config/autostart/phonebotfarm-kiosk.desktop`, `/usr/local/bin/pf-kiosk`, `/var/lib/phonebotfarm/kiosk.key` (that alone turns the monitor sign-in off, even for a ticket already given) and `/etc/dconf/db/local.d/50-phonebotfarm-kiosk`, run `sudo dconf update`, and copy `/etc/gdm3/custom.conf.phonebotfarm-orig` back over `/etc/gdm3/custom.conf`.
 
 **The BIOS setting still matters.** For the monitor to come back after a power cut, set "power on after AC loss" in the BIOS (guide 6.1). The installer can't do that.
 

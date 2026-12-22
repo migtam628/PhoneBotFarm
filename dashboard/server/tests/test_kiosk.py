@@ -156,8 +156,9 @@ def test_dconf_accepts_the_defaults(tmp_path):
 
 # ---- the launcher ---------------------------------------------------------------------------------------------------
 
-def write_launcher(tmp_path: Path, port: int) -> Path:
-    r = run_functions(["kiosk_launcher"], f"kiosk_launcher {port}")
+def write_launcher(tmp_path: Path, port: int, key_file: Path | None = None) -> Path:
+    key_file = key_file or tmp_path / "no-such-kiosk.key"
+    r = run_functions(["kiosk_launcher"], f"kiosk_launcher {port} {key_file}")
     assert r.returncode == 0, r.stderr
     path = tmp_path / "pf-kiosk"
     path.write_text(r.stdout)
@@ -174,7 +175,7 @@ def fake_browsers(tmp_path: Path, *names: str) -> tuple[Path, Path]:
         exe = bin_dir / name
         exe.write_text(f'#!/bin/sh\necho "{name} $*" >> "{log}"\n')
         exe.chmod(0o755)
-    for tool in ("sleep", "seq"):
+    for tool in ("sleep", "seq", "tr", "sed"):
         found = shutil.which(tool)
         if found:
             (bin_dir / tool).symlink_to(found)
@@ -234,6 +235,87 @@ def test_the_launcher_waits_for_the_dashboard_then_opens_the_browser_anyway(tmp_
     assert log.read_text().strip() == f"firefox --kiosk http://localhost:{port}/screen"
 
 
+# ---- the launcher signs the monitor in ------------------------------------------------------------------------------
+
+KEY = "Zk3y-from_the-installer-0123456789abcdefgh"
+
+
+def fake_curl(tmp_path: Path, bin_dir: Path, *, prints: str = '{"ticket":"tick3t_abc-1"}', exits: int = 0) -> Path:
+    """A curl that records its command line and what it was sent on stdin, and answers with `prints`."""
+    log = tmp_path / "curl.log"
+    exe = bin_dir / "curl"
+    exe.write_text(f'#!/bin/sh\necho "ARGS $*" >> "{log}"\nIFS= read -r body\necho "STDIN $body" >> "{log}"\nprintf \'%s\' \'{prints}\'\nexit {exits}\n')
+    exe.chmod(0o755)
+    return log
+
+
+def key_file_with(tmp_path: Path, text: str = KEY + "\n") -> Path:
+    path = tmp_path / "kiosk.key"
+    path.write_text(text)
+    return path
+
+
+def test_the_launcher_swaps_its_key_for_a_ticket_and_opens_the_page_that_signs_in(tmp_path, listening):
+    port = listening.getsockname()[1]
+    bin_dir, log = fake_browsers(tmp_path, "firefox")
+    curl_log = fake_curl(tmp_path, bin_dir)
+    r = run_launcher(write_launcher(tmp_path, port, key_file_with(tmp_path)), bin_dir)
+    assert r.returncode == 0, r.stderr
+    assert log.read_text().strip() == f"firefox --kiosk http://localhost:{port}/api/kiosk/enter?ticket=tick3t_abc-1"
+    sent = curl_log.read_text()
+    assert f"http://127.0.0.1:{port}/api/kiosk/ticket" in sent.splitlines()[0]
+    assert sent.splitlines()[1] == f'STDIN {{"key":"{KEY}"}}', "the key goes in the request body"
+
+
+def test_the_key_is_never_on_a_command_line(tmp_path, listening):
+    """Command lines can be read by every user of the host (ps), so the key travels on stdin only."""
+    port = listening.getsockname()[1]
+    bin_dir, log = fake_browsers(tmp_path, "firefox")
+    curl_log = fake_curl(tmp_path, bin_dir)
+    r = run_launcher(write_launcher(tmp_path, port, key_file_with(tmp_path)), bin_dir)
+    assert KEY not in log.read_text() and KEY not in r.stdout and KEY not in r.stderr
+    assert KEY not in curl_log.read_text().splitlines()[0]
+
+
+def test_without_a_key_file_the_launcher_just_opens_the_screen_page(tmp_path, listening):
+    port = listening.getsockname()[1]
+    bin_dir, log = fake_browsers(tmp_path, "firefox")
+    curl_log = fake_curl(tmp_path, bin_dir)
+    r = run_launcher(write_launcher(tmp_path, port), bin_dir)
+    assert r.returncode == 0 and r.stderr == ""
+    assert log.read_text().strip() == f"firefox --kiosk http://localhost:{port}/screen"
+    assert not curl_log.exists(), "nothing to sign in with, so nothing is asked of the dashboard"
+
+
+@pytest.mark.parametrize("prints,exits", [("", 22), ('{"detail":"Wrong key."}', 0), ("not json", 0), ('{"ticket":""}', 0)])
+def test_a_sign_in_that_fails_says_so_and_still_opens_the_browser(tmp_path, listening, prints, exits):
+    port = listening.getsockname()[1]
+    bin_dir, log = fake_browsers(tmp_path, "firefox")
+    fake_curl(tmp_path, bin_dir, prints=prints, exits=exits)
+    r = run_launcher(write_launcher(tmp_path, port, key_file_with(tmp_path)), bin_dir)
+    assert r.returncode == 0
+    assert "sign the monitor in" in r.stderr and KEY not in r.stderr
+    assert log.read_text().strip() == f"firefox --kiosk http://localhost:{port}/screen", "the sign-in page shows, so someone can type"
+
+
+def test_a_missing_curl_is_a_failed_sign_in_not_a_crash(tmp_path, listening):
+    port = listening.getsockname()[1]
+    bin_dir, log = fake_browsers(tmp_path, "firefox")
+    r = run_launcher(write_launcher(tmp_path, port, key_file_with(tmp_path)), bin_dir)
+    assert r.returncode == 0 and "sign the monitor in" in r.stderr
+    assert log.read_text().strip() == f"firefox --kiosk http://localhost:{port}/screen"
+
+
+def test_a_key_file_with_odd_characters_cannot_break_the_request(tmp_path, listening):
+    import json
+    port = listening.getsockname()[1]
+    bin_dir, _ = fake_browsers(tmp_path, "firefox")
+    curl_log = fake_curl(tmp_path, bin_dir)
+    run_launcher(write_launcher(tmp_path, port, key_file_with(tmp_path, ' ab"c\\d}\r\n ')), bin_dir)
+    body = curl_log.read_text().splitlines()[1].removeprefix("STDIN ")
+    assert json.loads(body) == {"key": "abcd"}
+
+
 @pytest.mark.skipif(not shutil.which("shellcheck"), reason="shellcheck is not installed here")
 def test_the_launcher_passes_shellcheck(tmp_path):
     done = subprocess.run(["shellcheck", "-S", "warning", str(write_launcher(tmp_path, 8080))], capture_output=True, text=True)
@@ -251,7 +333,7 @@ def test_the_startup_entry_runs_the_launcher_without_a_terminal():
 
 STEP_FUNCTIONS = ["step", "info", "ok", "warn", "have", "run", "root", "as_user", "write_file",
                   "gdm_conf_with_autologin", "dconf_profile_with_local", "kiosk_dconf_defaults", "kiosk_launcher",
-                  "kiosk_autostart_entry", "step_kiosk"]
+                  "kiosk_new_key", "kiosk_autostart_entry", "step_kiosk"]
 
 
 class Host:
@@ -265,6 +347,7 @@ class Host:
         self.defaults = self.root / "etc" / "dconf" / "db" / "local.d" / "50-phonebotfarm-kiosk"
         self.launcher = self.root / "usr" / "local" / "bin" / "pf-kiosk"
         self.entry = self.home / ".config" / "autostart" / "phonebotfarm-kiosk.desktop"
+        self.key = self.root / "var" / "lib" / "phonebotfarm" / "kiosk.key"
         self.calls = tmp_path / "calls.log"
         self.bin = tmp_path / "stubs"
         self.home.mkdir(parents=True)
@@ -277,12 +360,17 @@ class Host:
             stub = self.bin / tool
             stub.write_text(f'#!/bin/sh\necho "{tool} $*" >> "{self.calls}"\n')
             stub.chmod(0o755)
+        # chmod is real, but it notes who could read the file just before it ran: the key must never be readable by
+        # others, not even for the moment between writing it and setting its mode.
+        chmod = self.bin / "chmod"
+        chmod.write_text(f'#!/bin/sh\nfor last; do :; done\necho "chmod $* before=$(stat -c %a "$last")" >> "{self.calls}"\nexec /bin/chmod "$@"\n')
+        chmod.chmod(0o755)
 
     def run(self, *, kiosk: bool = True, dry_run: bool = False, dashboard: bool = True):
         env = {
             "PATH": f"{self.bin}:{os.environ['PATH']}", "CALLS": str(self.calls), "STUBS": str(self.bin),
             "GDM_CONF": str(self.gdm), "DCONF_PROFILE": str(self.profile), "DCONF_DEFAULTS": str(self.defaults),
-            "KIOSK_BIN": str(self.launcher), "PF_HOME": str(self.home),
+            "KIOSK_BIN": str(self.launcher), "KIOSK_KEY": str(self.key), "PF_HOME": str(self.home),
             "DO_KIOSK": "1" if kiosk else "0", "DRY_RUN": "1" if dry_run else "0", "DO_DASHBOARD": "1" if dashboard else "0",
         }
         call = ('B="" G="" Y="" R="" D="" N=""; STEP=0 TOTAL=13 NEED_REBOOT=0 WARNINGS=() SUDO=()\n'
@@ -317,10 +405,50 @@ def test_the_step_sets_up_the_monitor(tmp_path):
     assert f"chown {me}: {host.entry}" in calls, "the startup entry belongs to the lab user, who may edit or remove it"
 
 
+def test_the_step_makes_a_key_only_the_lab_user_can_read_and_points_the_launcher_at_it(tmp_path):
+    host = Host(tmp_path)
+    r = host.run()
+    assert r.returncode == 0, r.stdout + r.stderr
+    key = host.key.read_text()
+    assert re.fullmatch(r"[A-Za-z0-9_-]{43}\n", key), "32 random bytes, in characters that are safe in a request"
+    assert stat.S_IMODE(host.key.stat().st_mode) == 0o600
+    calls = host.calls.read_text().splitlines()
+    me = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
+    assert f"chown {me}: {host.key}" in calls, "the dashboard runs as the lab user, so it can read the key"
+    assert f"chmod 600 {host.key} before=600" in calls, "private from the first moment, not only after chmod"
+    assert str(host.key) in host.launcher.read_text()
+    assert key.strip() not in r.stdout + r.stderr, "the key is never printed"
+
+
+def test_running_the_step_again_keeps_the_same_key(tmp_path):
+    host = Host(tmp_path)
+    host.run()
+    first = host.key.read_text()
+    assert host.run().returncode == 0
+    assert host.key.read_text() == first
+
+
+def test_an_empty_key_file_is_replaced(tmp_path):
+    host = Host(tmp_path)
+    host.key.parent.mkdir(parents=True)
+    host.key.write_text("")
+    assert host.run().returncode == 0
+    assert re.fullmatch(r"[A-Za-z0-9_-]{43}\n", host.key.read_text())
+
+
+def test_each_install_makes_its_own_key(tmp_path):
+    keys = set()
+    for n in range(3):
+        host = Host(tmp_path / str(n))
+        host.run()
+        keys.add(host.key.read_text())
+    assert len(keys) == 3
+
+
 def test_running_the_step_again_keeps_the_first_backup_and_changes_nothing(tmp_path):
     host = Host(tmp_path)
     host.run()
-    before = {p: p.read_text() for p in (host.gdm, host.profile, host.defaults, host.launcher, host.entry)}
+    before = {p: p.read_text() for p in (host.gdm, host.profile, host.defaults, host.launcher, host.entry, host.key)}
     again = host.run()
     assert again.returncode == 0, again.stdout + again.stderr
     assert before == {p: p.read_text() for p in before}
@@ -332,7 +460,7 @@ def test_without_the_flag_nothing_is_touched(tmp_path):
     r = host.run(kiosk=False)
     assert r.returncode == 0 and "Skipped" in r.stdout and "NEED_REBOOT=0 WARNINGS=0" in r.stdout
     assert host.gdm.read_text() == UBUNTU_GDM
-    assert not host.launcher.exists() and not host.entry.exists() and not host.defaults.exists()
+    assert not host.launcher.exists() and not host.entry.exists() and not host.defaults.exists() and not host.key.exists()
 
 
 def test_a_host_without_a_desktop_says_so_and_is_left_alone(tmp_path):
@@ -341,6 +469,7 @@ def test_a_host_without_a_desktop_says_so_and_is_left_alone(tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     assert "needs Ubuntu Desktop" in r.stdout and "NEED_REBOOT=0 WARNINGS=1" in r.stdout
     assert not host.launcher.exists() and not host.entry.exists() and not host.defaults.exists() and not host.profile.exists()
+    assert not host.key.exists()
 
 
 def test_without_the_dashboard_there_is_nothing_to_show(tmp_path):
@@ -355,7 +484,7 @@ def test_a_dry_run_changes_nothing(tmp_path):
     r = host.run(dry_run=True)
     assert r.returncode == 0, r.stdout + r.stderr
     assert host.gdm.read_text() == UBUNTU_GDM
-    assert not host.launcher.exists() and not host.entry.exists() and not host.defaults.exists()
+    assert not host.launcher.exists() and not host.entry.exists() and not host.defaults.exists() and not host.key.exists()
     assert not host.calls.exists() or "dconf update" not in host.calls.read_text()
 
 
