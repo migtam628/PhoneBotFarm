@@ -63,8 +63,11 @@ def test_the_dashboard_window_has_no_powers_over_the_app():
     assert not (TAURI / "capabilities").exists(), "a capability would let the dashboard's web page call app commands"
     assert CONF["app"]["windows"] == [], "windows are made in code, with an external address and a navigation check"
     assert CONF["app"].get("withGlobalTauri") is not True
+    assert "dangerousRemoteDomainIpcAccess" not in json.dumps(CONF), "a dashboard on another computer gets no app commands either"
     lib = (TAURI / "src" / "lib.rs").read_text(encoding="utf-8")
-    assert "on_navigation" in lib and "allows_navigation" in lib, "the window must only show the dashboard's own address"
+    assert "on_navigation" in lib and ".allows(" in lib, "the window must only show the dashboard's own address"
+    core = (DESKTOP / "core" / "src" / "lib.rs").read_text(encoding="utf-8")
+    assert core.count("pub fn allows_navigation") == 2, "one rule for this computer's dashboard, one for another computer's"
     cargo = (TAURI / "Cargo.toml").read_text(encoding="utf-8")
     assert "devtools" not in cargo, "no developer tools in the shipped app"
 
@@ -609,3 +612,12 @@ def test_the_build_names_the_rust_that_does_not_start_when_there_is_no_other(tmp
 def test_the_build_says_so_when_there_is_no_rust_at_all(tmp_path):
     r = run_rust_block(tmp_path, on_path="none", in_cargo_folder="none")
     assert r.returncode == 1 and "Rust isn't installed" in r.stderr, (r.stdout, r.stderr)
+
+
+def test_the_address_file_and_its_menu_item_are_documented_under_the_names_the_app_uses():
+    lib = (TAURI / "src" / "lib.rs").read_text(encoding="utf-8")
+    name = re.search(r'join\("([^"]+\.txt)"\)', lib).group(1)
+    item = re.search(r'"address",\s*"([^"]+)"', lib).group(1)
+    readme = (DESKTOP / "README.md").read_text(encoding="utf-8")
+    assert name in readme and item in readme, (name, item)
+    assert "address_file_template" in lib, "the file is made with its explanation"

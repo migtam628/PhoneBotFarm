@@ -15,8 +15,9 @@ What it does, the same as the Swift app:
 
 The dashboard keeps running as a boot service whether or not this app is open. The app only looks at it.
 
-The window is a plain web view of `http://localhost:PORT/`. It may only show that address, and it has no access to
-the app's commands, so the dashboard's web page can't do anything to your Mac that a browser tab couldn't.
+The window is a plain web view of `http://localhost:PORT/`, or of the other computer you name in **Dashboard computer…**
+([below](#showing-the-dashboard-of-another-computer)). It may only show that one address, and it has no access to the
+app's commands, so the dashboard's web page can't do anything to your Mac that a browser tab couldn't.
 
 If the window opens while the dashboard is restarting (an update does that), its page cannot load and the window stays
 blank. The app notices a page that has not finished loading and loads it again: when the dashboard answers again, every
@@ -59,6 +60,30 @@ and look at the "Page:" and "Browser video support:" lines. `Page: secure` and `
 engine works inside the app's window; otherwise the page falls back to the compatibility engine on its own.
 
 Then try **Full screen** from the menu-bar icon (or the green button on the window): the sidebar should go away, the Wall should fill the window, and the bar at the top should slide away after 3 seconds. Open a phone (click a tile): the Focus view then has a solid bar at the top that stays, the phone at the full height of the window, a narrow column of controls, and every other phone live beside it. Ctrl+Alt+1, +2, +F, +[ and +] switch views, the full-screen layout and phones (Control, not Command, and Option). If the layout does not turn on by itself when the green button makes the window full screen, say so: the page decides by comparing the window to the screen.
+
+## Showing the dashboard of another computer
+
+The app shows this computer's dashboard unless you name another one. Use it when the lab runs on a different computer, such as the Ubuntu host with the wall monitor, and you want its dashboard in this app on your Mac or PC.
+
+1. Choose **Dashboard computer…** in the menu. The app makes a small settings file, `dashboard-address.txt`, and opens it in your text editor (a Mac keeps it in `~/Library/Application Support/com.phonebotfarm.desktop/`, Windows in `%APPDATA%\com.phonebotfarm.desktop\`). At first every line in it is a remark.
+2. Type the address on a line of its own and save, for example `192.168.1.50:8080`. The app picks it up within a few seconds, with no restart, and an open window moves to the new address by itself.
+3. To go back to this computer's own dashboard, put a `#` in front of the address (or delete the line).
+
+| You type | The app opens |
+|---|---|
+| `192.168.1.50` | `http://192.168.1.50:8080/`: with nothing in front, http on the dashboard's own port, 8080 |
+| `pf-host.local:9090` | `http://pf-host.local:9090/` |
+| `http://192.168.1.50` | `http://192.168.1.50/`: with `http://` typed, a browser's rules (port 80) |
+| `https://pf-host.tail1234.ts.net` | that address (the [Tailscale https address](../README.md#the-dashboard) the installers publish) |
+
+- **Plain http is for your own network.** `192.168.x.x`, `10.x.x.x`, `172.16` to `172.31`, Tailscale's `100.64` to `100.127`, names with no dot and names ending in `.local` work over http. Anything else, including a name like `pf-host.lan`, needs `https://`, because the dashboard's password would otherwise cross the internet in the clear. If a name doesn't work, use the computer's numeric address.
+- **One address, nothing after the port.** No `user:password@`, no path, and one address only: put `#` in front of the ones to leave out. If the file holds something the app can't use, the menu says so and **Dashboard computer…** shows why. It never falls back to this computer's dashboard without telling you.
+- **The window may only show that computer.** The page the other computer serves is as limited as this computer's own: it can't call the app, and it can't send the window anywhere else.
+- **The menu follows.** It names the computer ("Dashboard on 192.168.1.50:8080 is running", or "Can't reach the dashboard on…"). **Restart dashboard…** and **Show log** are switched off, since they belong to the computer that runs the dashboard. **Update PhoneBotFarm on this computer…** still runs this computer's installer, which sets this computer up as a lab host too.
+- **How it checks.** An http dashboard is asked the same question as one on this computer (`/api/session` answers 200). For an https one the app only checks that the port is open, because checking its certificate would need a TLS library the app doesn't carry.
+- **Video.** Over plain http from another computer the dashboard uses its compatibility video mode; over https (the Tailscale address) it uses the fast one. See "https is faster" in the README.
+
+The rules for what an address may be are `parse_remote_address` in `core/src/lib.rs`, with tests. What the tests can't show: the window and the menu on a real Mac or PC. To check by hand, put the lab host's address in the file, choose **Open dashboard**, and watch the title bar name the computer; then put `#` in front of it and watch the window return to this computer.
 
 ## Windows
 
@@ -108,5 +133,5 @@ cd desktop && cargo test -p phonebotfarm-core      # the logic's tests, on any c
 
 - A Linux build (the logic is tested there; the tray, restart and update parts are Mac and Windows only for now)
 - Reopening the Windows app by itself after an update (the installer runs as administrator, and an app it started would run as administrator too), and launch at login
-- Pointing the app at another host (for example the lab computer from your laptop, over Tailscale)
+- Restarting or updating another computer's dashboard from here (only viewing it is done), and checking an https dashboard's certificate
 - Launch at login, an auto-updater, and a downloadable build (that would be a published GitHub Release)
