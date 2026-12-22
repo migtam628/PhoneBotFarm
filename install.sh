@@ -33,12 +33,18 @@ SCRCPY_SHA256=764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536
 CONF="/etc/phonebotfarm.conf"
 LOG="/tmp/phonebotfarm-install.log"
 
-DO_UPGRADE=1 DO_TAILSCALE=1 DO_STF=1 DO_DASHBOARD=1 DO_MAESTRO=1 ASSUME_YES=0 DRY_RUN=0 REBOOT=ask
+DO_UPGRADE=1 DO_TAILSCALE=1 DO_STF=1 DO_DASHBOARD=1 DO_MAESTRO=1 DO_KIOSK=0 ASSUME_YES=0 DRY_RUN=0 REBOOT=ask
 DASH_PORT=8080 DASH_PORT_GIVEN=0 DASH_PASSWORD=${PF_DASHBOARD_PASSWORD:-} DASH_GENERATED="" STATE_DIR=/var/lib/phonebotfarm
 DASH_UNIT=/etc/systemd/system/pf-dashboard.service
+# --kiosk: where the monitor's pieces live
+GDM_CONF=/etc/gdm3/custom.conf
+DCONF_PROFILE=/etc/dconf/profile/user
+DCONF_DEFAULTS=/etc/dconf/db/local.d/50-phonebotfarm-kiosk
+KIOSK_BIN=/usr/local/bin/pf-kiosk
+KIOSK_KEY=$STATE_DIR/kiosk.key  # the monitor's own sign-in; the dashboard does not offer it when this file is missing
 PF_USER="" STF_IP="" NEW_HOSTNAME="" ALERT_URL_ARG="" EXPECTED=10
 TS_AUTHKEY=${TS_AUTHKEY:-}
-STEP=0 TOTAL=12 NEED_REBOOT=0 NEED_RELOGIN=0
+STEP=0 TOTAL=13 NEED_REBOOT=0 NEED_RELOGIN=0 KIOSK_ON=0
 WARNINGS=()
 
 usage() {
@@ -58,6 +64,8 @@ Usage: install.sh [options]
   --no-maestro         skip Java and Maestro (UI test runs)
   --dashboard-port N   port for the dashboard (default 8080; a re-run keeps the port it already uses)
   --dashboard-password PW  set the dashboard password without asking (or set PF_DASHBOARD_PASSWORD)
+  --kiosk              this host has its own monitor: log in by itself and show the dashboard full screen
+                       (needs Ubuntu Desktop; keeps the screen from blanking, locking or sleeping)
   --no-tailscale       skip Tailscale
   --no-upgrade         skip "apt upgrade" (still installs what's needed)
   --reboot / --no-reboot  reboot at the end without asking / don't reboot
@@ -144,6 +152,7 @@ parse_args() {
       --no-maestro) DO_MAESTRO=0; shift ;;
       --dashboard-port) DASH_PORT=$2; DASH_PORT_GIVEN=1; shift 2 ;;
       --dashboard-password) DASH_PASSWORD=$2; shift 2 ;;
+      --kiosk) DO_KIOSK=1; shift ;;
       --no-tailscale) DO_TAILSCALE=0; shift ;;
       --no-upgrade) DO_UPGRADE=0; shift ;;
       --reboot) REBOOT=yes; shift ;;
@@ -195,7 +204,7 @@ preflight() {
   info "Lab user:  $PF_USER ($PF_DIR)"
   info "Phones:    $EXPECTED"
   info "Host:      $(hostname) · ${PRETTY_NAME:-Linux} · $ARCH"
-  info "Includes:  adb, USB fixes, Python env, pf-* commands, health checks$([ "$DO_DASHBOARD" = 1 ] && echo ", dashboard on port $DASH_PORT")$([ "$DO_MAESTRO" = 1 ] && echo ", Maestro")$([ "$DO_TAILSCALE" = 1 ] && echo ', Tailscale')$([ "$DO_STF" = 1 ] && echo ', Docker + STF')"
+  info "Includes:  adb, USB fixes, Python env, pf-* commands, health checks$([ "$DO_DASHBOARD" = 1 ] && echo ", dashboard on port $DASH_PORT")$([ "$DO_MAESTRO" = 1 ] && echo ", Maestro")$([ "$DO_TAILSCALE" = 1 ] && echo ', Tailscale')$([ "$DO_STF" = 1 ] && echo ', Docker + STF')$([ "$DO_KIOSK" = 1 ] && echo ', full-screen dashboard on this monitor')"
   [ "$DRY_RUN" = 1 ] && info "Dry run: nothing will be changed."
   ask "Continue?" y || { echo "Cancelled."; exit 0; }
 }
@@ -635,6 +644,151 @@ step_stf() {
   info "Keep port 7100 on your LAN or Tailscale only. Never port-forward it."
 }
 
+# ---- --kiosk: this host's own monitor shows the dashboard full screen -------------------------------------------
+# GDM's config with automatic login for user $1. The two settings go right under [daemon] (replacing any already set
+# there) and every other line stays as it was, so running it on its own output changes nothing. Old file on stdin.
+gdm_conf_with_autologin() {
+  awk -v user="$1" '
+    /^[[:space:]]*\[/ {
+      in_daemon = ($0 ~ /^[[:space:]]*\[daemon\][[:space:]]*$/)
+      print
+      if (in_daemon && !done) { print "AutomaticLoginEnable=true"; print "AutomaticLogin=" user; done = 1 }
+      next
+    }
+    in_daemon && /^[[:space:]]*AutomaticLogin(Enable)?[[:space:]]*=/ { next }
+    { print }
+    END { if (!done) { if (NR > 0) print ""; print "[daemon]"; print "AutomaticLoginEnable=true"; print "AutomaticLogin=" user } }
+  '
+}
+
+# dconf's profile for users with the "local" database (where kiosk_dconf_defaults goes) added once. Old file on stdin.
+dconf_profile_with_local() {
+  awk '
+    { print }
+    /^user-db:/ { user = 1 }
+    /^system-db:local[[:space:]]*$/ { local_db = 1 }
+    END { if (!local_db) { if (!user) print "user-db:user"; print "system-db:local" } }
+  '
+}
+
+# System-wide GNOME defaults for a screen that is always on: no blanking, locking, dimming or suspending, and no pop-ups
+# over the dashboard. The lab user can still change them.
+kiosk_dconf_defaults() {
+  cat <<'DEFAULTS'
+[org/gnome/desktop/session]
+idle-delay=uint32 0
+
+[org/gnome/desktop/screensaver]
+lock-enabled=false
+idle-activation-enabled=false
+
+[org/gnome/settings-daemon/plugins/power]
+sleep-inactive-ac-type='nothing'
+sleep-inactive-battery-type='nothing'
+idle-dim=false
+
+[org/gnome/desktop/notifications]
+show-banners=false
+DEFAULTS
+}
+
+# The program the monitor's login runs: wait for the dashboard (it starts at boot and the login can be quicker), sign the
+# monitor in with its key, then open its Screen page full screen. It's localhost, not the host's name: only localhost counts as a secure page, which
+# the browser's fast video decoder needs. A window that fills the screen turns on the full-screen layout by itself, but
+# only on the Screen page (/screen), so that is the page it opens, not the dashboard's front page.
+kiosk_launcher() {
+  sed "s|__PORT__|$1|g; s|__KEY__|$2|g" <<'LAUNCHER'
+#!/bin/bash
+# Opens the PhoneBotFarm dashboard full screen on this computer's monitor (written by install.sh --kiosk).
+port=__PORT__
+key_file=__KEY__
+base="http://localhost:$port"
+url="$base/screen"
+tries=${PF_KIOSK_TRIES:-90} nap=${PF_KIOSK_NAP:-2}
+until (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; do
+  tries=$((tries - 1))
+  if [ "$tries" -le 0 ]; then echo "pf-kiosk: the dashboard isn't answering on port $port; opening the browser anyway" >&2; break; fi
+  sleep "$nap"
+done
+# Sign the monitor in: trade the key for a ticket that works once, and open the page that turns it into a session. The
+# key goes in the request body only (a command line can be read by every user of this computer), and only characters
+# that are safe in it are kept. When anything fails the sign-in page shows instead, where someone can type the password.
+if [ -s "$key_file" ]; then
+  key=$(tr -cd 'A-Za-z0-9_-' < "$key_file")
+  reply=$(printf '{"key":"%s"}' "$key" | curl -fsS --max-time 10 -H 'Content-Type: application/json' --data-binary @- "http://127.0.0.1:$port/api/kiosk/ticket" 2>/dev/null) || reply=""
+  ticket=$(printf '%s' "$reply" | sed -n 's/.*"ticket" *: *"\([A-Za-z0-9_-][A-Za-z0-9_-]*\)".*/\1/p')
+  if [ -n "$ticket" ]; then
+    url="$base/api/kiosk/enter?ticket=$ticket"
+  else
+    echo "pf-kiosk: couldn't sign the monitor in with $key_file (is curl installed, and is the dashboard on port $port?); the sign-in page will show" >&2
+  fi
+fi
+for browser in firefox chromium chromium-browser google-chrome-stable google-chrome; do
+  command -v "$browser" >/dev/null 2>&1 || continue
+  case $browser in
+    firefox) exec "$browser" --kiosk "$url" ;;
+    *) exec "$browser" --kiosk --noerrdialogs --disable-infobars "$url" ;;
+  esac
+done
+echo "pf-kiosk: no browser found (install Firefox)" >&2
+exit 1
+LAUNCHER
+}
+
+# A new key for the monitor's sign-in: 32 random bytes in characters that are safe in a web request and a file name.
+kiosk_new_key() {
+  head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n'
+  echo
+}
+
+# The entry that starts the launcher when the lab user logs in.
+kiosk_autostart_entry() {
+  cat <<ENTRY
+[Desktop Entry]
+Type=Application
+Name=PhoneBotFarm dashboard
+Comment=Shows the lab dashboard full screen on this monitor
+Exec=$KIOSK_BIN
+Terminal=false
+X-GNOME-Autostart-enabled=true
+ENTRY
+}
+
+step_kiosk() {
+  step "Monitor on this host (full-screen dashboard at login)"
+  if [ "$DO_KIOSK" != 1 ]; then info "Skipped (add --kiosk if this host has its own monitor)"; return; fi
+  if [ "$DO_DASHBOARD" != 1 ]; then info "Skipped (--no-dashboard: there is no dashboard to show)"; return; fi
+  if [ ! -e "$GDM_CONF" ]; then
+    warn "--kiosk needs Ubuntu Desktop, and this host has none ($GDM_CONF is missing), so the monitor wasn't set up. Install Ubuntu Desktop, then run the installer again with --kiosk."
+    return
+  fi
+  have dconf || apt_get install dconf-cli
+  # Read first, write after: the new file is made from the old one, and writing starts by emptying it.
+  local gdm profile
+  gdm=$(gdm_conf_with_autologin "$PF_USER" < "$GDM_CONF")
+  profile=$( { cat "$DCONF_PROFILE" 2>/dev/null || true; } | dconf_profile_with_local)
+  [ -e "$GDM_CONF.phonebotfarm-orig" ] || root cp -p "$GDM_CONF" "$GDM_CONF.phonebotfarm-orig"
+  printf '%s\n' "$gdm" | write_file "$GDM_CONF" 644 root:root
+  ok "$PF_USER logs in by itself (your original is $GDM_CONF.phonebotfarm-orig)"
+  printf '%s\n' "$profile" | write_file "$DCONF_PROFILE" 644 root:root
+  kiosk_dconf_defaults | write_file "$DCONF_DEFAULTS" 644 root:root
+  root dconf update
+  ok "The screen won't blank, lock or sleep"
+  # The monitor's own sign-in. The key is only for $PF_USER (who runs the dashboard and the browser), and the file is
+  # private from the moment it exists: umask 077 makes it so before write_file sets its mode and owner. Kept as it is when
+  # the installer runs again, so a monitor that works keeps working.
+  if ! root test -s "$KIOSK_KEY"; then
+    (umask 077; kiosk_new_key | write_file "$KIOSK_KEY" 600 "$PF_USER:")
+  fi
+  ok "The monitor signs itself in with a key only $PF_USER can read ($KIOSK_KEY)"
+  kiosk_launcher "$DASH_PORT" "$KIOSK_KEY" | write_file "$KIOSK_BIN" 755 root:root
+  as_user mkdir -p "$PF_HOME/.config/autostart"
+  kiosk_autostart_entry | write_file "$PF_HOME/.config/autostart/phonebotfarm-kiosk.desktop" 644 "$PF_USER:"
+  ok "The dashboard opens full screen on localhost:$DASH_PORT when $PF_USER logs in"
+  NEED_REBOOT=1 KIOSK_ON=1
+  info "Takes effect after the reboot. To undo it: delete $PF_HOME/.config/autostart/phonebotfarm-kiosk.desktop, $KIOSK_BIN, $KIOSK_KEY (that also turns the monitor's sign-in off) and $DCONF_DEFAULTS, then run 'sudo dconf update' and put $GDM_CONF.phonebotfarm-orig back."
+}
+
 step_check() {
   step "Checking the install"
   [ "$DRY_RUN" = 1 ] && { info "Skipped in a dry run"; return; }
@@ -684,6 +838,7 @@ EOF
     [ -n "$ts_ip" ] && echo "                 http://$ts_ip:$DASH_PORT  (over Tailscale)"
     [ -n "$DASH_GENERATED" ] && echo "  ${B}Password:${N}      $DASH_GENERATED   (change it on the Settings page or with: sudo pf-dashboard-passwd)"
   fi
+  [ "$KIOSK_ON" = 1 ] && echo "  ${B}Monitor:${N}       after the reboot this host logs in by itself and shows the dashboard full screen"
   [ -n "${STF_URL:-}" ] && echo "  STF:           ${STF_URL}"
   echo "  Settings:      $CONF"
   echo "  Logs:          $LOG (summary), $LOG.detail (full command output)"
@@ -718,6 +873,7 @@ main() {
   step_scrcpy
   step_tailscale
   step_stf
+  step_kiosk
   step_check
   summary
   finish

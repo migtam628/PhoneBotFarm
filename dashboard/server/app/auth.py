@@ -17,12 +17,19 @@ import time
 
 from fastapi import HTTPException, Request
 
-from .config import load_secrets, save_secrets
+from .config import KIOSK_KEY_PATH, load_secrets, save_secrets
 
 COOKIE = "pf_session"
 SESSION_SECONDS = 12 * 3600
 MIN_PASSWORD = 8
 _failures: dict[str, list[float]] = {}
+
+# The monitor on the lab host (install.sh --kiosk) signs in with a key from a file only the lab user can read, through a
+# ticket that works once. Its session is long because nobody is there to type a password after twelve hours.
+KIOSK_SESSION_SECONDS = 30 * 24 * 3600
+KIOSK_TICKET_SECONDS = 60
+KIOSK_MAX_TICKETS = 20
+_kiosk_tickets: dict[str, float] = {}  # ticket -> when it runs out, oldest first
 
 
 def _b64(b: bytes) -> str:
@@ -69,8 +76,8 @@ def _key() -> bytes:
     return _unb64(data["session_key"])
 
 
-def make_token() -> str:
-    payload = f"{int(time.time()) + SESSION_SECONDS}.{_b64(secrets.token_bytes(9))}"
+def make_token(seconds: int = SESSION_SECONDS) -> str:
+    payload = f"{int(time.time()) + seconds}.{_b64(secrets.token_bytes(9))}"
     sig = _b64(hmac.new(_key(), payload.encode(), hashlib.sha256).digest())
     return f"{payload}.{sig}"
 
@@ -81,6 +88,38 @@ def token_valid(token: str | None) -> bool:
     exp, nonce, sig = token.split(".")
     want = _b64(hmac.new(_key(), f"{exp}.{nonce}".encode(), hashlib.sha256).digest())
     return hmac.compare_digest(sig, want) and exp.isdigit() and int(exp) > time.time()
+
+
+def kiosk_key() -> str:
+    """The monitor's key, or "" when this host has none (then the kiosk sign-in does not exist)."""
+    try:
+        return KIOSK_KEY_PATH.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def kiosk_key_matches(presented: str) -> bool:
+    want = kiosk_key()
+    return bool(want) and hmac.compare_digest(presented.encode(), want.encode())
+
+
+def issue_kiosk_ticket() -> str:
+    """A ticket for the browser to trade for a session: random, good for one use within a minute. Expired ones are
+    swept out first and the oldest are dropped past the cap, so the list cannot grow without end."""
+    now = time.time()
+    for old in [t for t, runs_out in _kiosk_tickets.items() if runs_out <= now]:
+        del _kiosk_tickets[old]
+    while len(_kiosk_tickets) >= KIOSK_MAX_TICKETS:
+        del _kiosk_tickets[next(iter(_kiosk_tickets))]
+    ticket = _b64(secrets.token_bytes(32))
+    _kiosk_tickets[ticket] = now + KIOSK_TICKET_SECONDS
+    return ticket
+
+
+def use_kiosk_ticket(ticket: str) -> bool:
+    """True once for a good ticket, then never again. Also false when the key file is gone: no key, no kiosk."""
+    runs_out = _kiosk_tickets.pop(ticket, None)
+    return runs_out is not None and runs_out > time.time() and bool(kiosk_key())
 
 
 def throttle(ip: str) -> None:

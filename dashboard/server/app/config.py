@@ -49,6 +49,7 @@ def _default_state() -> Path:
 CONF_PATH = Path(os.environ.get("PF_CONF") or _default_conf())
 STATE_DIR = Path(os.environ.get("PF_STATE_DIR") or _default_state())
 SECRETS_PATH = STATE_DIR / "dashboard.json"
+KIOSK_KEY_PATH = STATE_DIR / "kiosk.key"  # made by install.sh --kiosk; without it the monitor sign-in does not exist
 REPO_DIR = Path(__file__).resolve().parents[3]  # the installed copy of the repo: host/, dashboard/
 WEB_DIST = Path(os.environ.get("PF_WEB_DIST", REPO_DIR / "dashboard" / "web" / "dist"))
 VERSION = "1.0.0"
