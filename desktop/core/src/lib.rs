@@ -113,10 +113,15 @@ pub fn dashboard_answers(port: u16, timeout: Duration) -> bool {
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, timeout) else {
         return false;
     };
+    session_answers(&mut stream, &format!("127.0.0.1:{port}"), timeout)
+}
+
+/// On a connection that is open: GET /api/session, and whether the answer is 200.
+fn session_answers(stream: &mut TcpStream, host_header: &str, timeout: Duration) -> bool {
     let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(timeout));
     let request =
-        format!("GET /api/session HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+        format!("GET /api/session HTTP/1.0\r\nHost: {host_header}\r\nConnection: close\r\n\r\n");
     if stream.write_all(request.as_bytes()).is_err() {
         return false;
     }
@@ -351,6 +356,347 @@ impl PageLoad {
         self.last_try = now;
         self.answered_at_start = true;
         true
+    }
+}
+
+// ---- The dashboard on another computer: a lab host with a monitor of its own, watched from this one ----
+
+/// The dashboard of another computer: an http or https address with a host and nothing else. It is the only place the
+/// window may show, so it is checked once, here, and the rest of the app trusts it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteHost {
+    address: url::Url,
+}
+
+/// An address on this network. Plain http is for these only: the dashboard's password would otherwise cross the
+/// internet in the clear. Names are limited to ones with no dot and ones ending in .local; any other name (pf-host.lan,
+/// a Tailscale name) needs https, or the computer's numeric address.
+fn on_this_network(host: url::Host<&str>) -> bool {
+    match host {
+        url::Host::Ipv4(ip) => {
+            ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                // 100.64.0.0/10: what Tailscale hands out
+                || (ip.octets()[0] == 100 && ip.octets()[1] & 0xC0 == 64)
+        }
+        url::Host::Ipv6(ip) => {
+            let first = ip.segments()[0];
+            ip.is_loopback() || first & 0xFE00 == 0xFC00 || first & 0xFFC0 == 0xFE80
+        }
+        url::Host::Domain(name) => {
+            let name = name.trim_end_matches('.');
+            !name.contains('.') || name.ends_with(".local")
+        }
+    }
+}
+
+/// Whether a bare address (no scheme) has `:80` written out. The parser drops http's own port 80, so a typed `:80` and
+/// no port at all look the same afterwards; https has a different default (443), so it keeps a typed 80.
+fn typed_port_80(bare: &str) -> bool {
+    url::Url::parse(&format!("https://{bare}"))
+        .ok()
+        .and_then(|address| address.port())
+        == Some(80)
+}
+
+/// What a person typed as the other computer's address. `192.168.1.50` or `pf-host.local` mean http on the
+/// dashboard's own port (8080); an address with `http://` or `https://` in front means what a browser would take it to
+/// mean. Anything but a plain address is refused with a reason a person can act on.
+pub fn parse_remote_address(text: &str) -> Result<RemoteHost, String> {
+    let typed = text.trim();
+    if typed.is_empty() {
+        return Err("There is no address.".into());
+    }
+    let has_scheme = typed.contains("://");
+    let full = if has_scheme {
+        typed.to_string()
+    } else {
+        format!("http://{typed}")
+    };
+    let mut address = url::Url::parse(&full).map_err(|why| {
+        format!("\"{typed}\" isn't an address the app can use ({why}). Try something like 192.168.1.50:8080.")
+    })?;
+    if !matches!(address.scheme(), "http" | "https") {
+        return Err(format!(
+            "\"{typed}\": only http:// and https:// addresses work."
+        ));
+    }
+    if !address.host_str().is_some_and(|host| !host.is_empty()) {
+        return Err(format!("\"{typed}\" has no computer name in it."));
+    }
+    if !address.username().is_empty() || address.password().is_some() {
+        return Err(format!(
+            "\"{typed}\": leave the user name and password out; the dashboard asks for them itself."
+        ));
+    }
+    if address.path() != "/" || address.query().is_some() || address.fragment().is_some() {
+        return Err(format!(
+            "\"{typed}\": give only the computer and its port, with nothing after them."
+        ));
+    }
+    if address.port() == Some(0) {
+        return Err(format!("\"{typed}\": 0 is not a port."));
+    }
+    if !has_scheme && address.port().is_none() && !typed_port_80(typed) {
+        let _ = address.set_port(Some(DEFAULT_PORT));
+    }
+    if address.scheme() == "http" && !address.host().is_some_and(on_this_network) {
+        return Err(format!(
+            "\"{typed}\" isn't on this network, so plain http would send the dashboard's password across the internet. \
+             Use an https:// address, or this network's own address for the computer (like 192.168.1.50:8080)."
+        ));
+    }
+    Ok(RemoteHost { address })
+}
+
+impl RemoteHost {
+    /// The address the window opens.
+    pub fn url(&self) -> String {
+        self.address.as_str().to_string()
+    }
+
+    /// The computer's name as a person would say it: `192.168.1.50:8080`, or `lab.example.com` for a standard port.
+    pub fn label(&self) -> String {
+        let host = self.address.host_str().unwrap_or_default();
+        match self.address.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_string(),
+        }
+    }
+
+    /// Whether the window may show this address: any page of this computer's dashboard, and nothing else.
+    pub fn allows_navigation(&self, to: &url::Url) -> bool {
+        to.scheme() == self.address.scheme()
+            && to.host_str() == self.address.host_str()
+            && to.port_or_known_default() == self.address.port_or_known_default()
+            && to.username().is_empty()
+            && to.password().is_none()
+    }
+}
+
+/// Asks the dashboard on another computer whether it is up. An http dashboard is asked the same question as one on
+/// this computer (GET /api/session answered with 200); an https one is only checked for an open port, because checking
+/// its certificate would take a TLS library this app doesn't carry. Looking up a name can take a long time on a bad
+/// network and cannot be given a timeout, so it is done on a thread this function stops waiting for.
+pub fn remote_answers(host: &RemoteHost, timeout: Duration) -> bool {
+    let host = host.clone();
+    let (tell, hear) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tell.send(remote_answers_now(&host, timeout));
+    });
+    hear.recv_timeout(timeout.saturating_mul(2))
+        .unwrap_or(false)
+}
+
+fn remote_answers_now(host: &RemoteHost, timeout: Duration) -> bool {
+    let Ok(addresses) = host.address.socket_addrs(|| None) else {
+        return false;
+    };
+    for addr in addresses {
+        let Ok(mut stream) = TcpStream::connect_timeout(&addr, timeout) else {
+            continue;
+        };
+        if host.address.scheme() == "https" {
+            return true;
+        }
+        // the `Host:` line says what a browser's would: the name, and the port when it is not the standard one
+        return session_answers(&mut stream, &host.label(), timeout);
+    }
+    false
+}
+
+/// What the file that names the dashboard's computer says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddressSetting {
+    /// No address: the dashboard is on this computer.
+    ThisComputer,
+    Other(RemoteHost),
+    /// The file has something in it the app can't use. It never falls back to this computer: a person who typed an
+    /// address wants to be told it didn't work, not to be shown a different dashboard.
+    Invalid {
+        entered: String,
+        reason: String,
+    },
+}
+
+fn decode_text(bytes: &[u8]) -> Result<String, String> {
+    fn utf16(rest: &[u8], big_endian: bool) -> Result<String, String> {
+        if rest.len() & 1 == 1 {
+            return Err("The file ends in the middle of a character.".into());
+        }
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|pair| {
+                if big_endian {
+                    u16::from_be_bytes([pair[0], pair[1]])
+                } else {
+                    u16::from_le_bytes([pair[0], pair[1]])
+                }
+            })
+            .collect();
+        String::from_utf16(&units).map_err(|_| "The file isn't plain text.".to_string())
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        utf16(rest, false)
+    } else if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        utf16(rest, true)
+    } else {
+        let rest = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+        String::from_utf8(rest.to_vec())
+            .map_err(|_| "The file isn't plain text. Save it as plain text (UTF-8).".to_string())
+    }
+}
+
+/// Reads the file: blank lines and lines starting with `#` are remarks, and the one line left is the address.
+pub fn parse_address_file(bytes: &[u8]) -> AddressSetting {
+    let text = match decode_text(bytes) {
+        Ok(text) => text,
+        Err(reason) => {
+            return AddressSetting::Invalid {
+                entered: String::new(),
+                reason,
+            }
+        }
+    };
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    match lines.as_slice() {
+        [] => AddressSetting::ThisComputer,
+        [one] => match parse_remote_address(one) {
+            Ok(host) => AddressSetting::Other(host),
+            Err(reason) => AddressSetting::Invalid {
+                entered: (*one).to_string(),
+                reason,
+            },
+        },
+        [first, ..] => AddressSetting::Invalid {
+            entered: (*first).to_string(),
+            reason: "There is more than one address in the file. Keep one, and start the others with # to leave them out."
+                .into(),
+        },
+    }
+}
+
+/// The file the app creates for a person to edit: all remarks, so it changes nothing until an address is typed in it.
+pub fn address_file_template() -> String {
+    "# Which computer's dashboard does PhoneBotFarm show?\n\
+     #\n\
+     # Leave this file as it is (every line starting with #) to show the dashboard on THIS computer.\n\
+     #\n\
+     # To show the dashboard of another computer on your network, such as the lab host with the wall monitor,\n\
+     # type its address on a line of its own, then save the file. The app notices within a few seconds.\n\
+     # For example:\n\
+     #\n\
+     #   192.168.1.50:8080\n\
+     #   pf-host.local:8080\n\
+     #   https://lab.example.com\n\
+     #\n\
+     # Plain http works for addresses on your own network: numbers like 192.168.x.x, 10.x.x.x, 172.16-31.x.x or\n\
+     # Tailscale's 100.64-127.x.x, and names with no dot or ending in .local. Anything else needs https://.\n\
+     # Without a port, 8080 (the dashboard's own) is used. Keep one address; put # in front of the others.\n"
+        .to_string()
+}
+
+/// Where the window shows the dashboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    Here { port: u16 },
+    There(RemoteHost),
+}
+
+impl Target {
+    pub fn url(&self) -> String {
+        match self {
+            Target::Here { port } => dashboard_url(*port),
+            Target::There(host) => host.url(),
+        }
+    }
+
+    pub fn allows(&self, to: &url::Url) -> bool {
+        match self {
+            Target::Here { port } => allows_navigation(to, *port),
+            Target::There(host) => host.allows_navigation(to),
+        }
+    }
+
+    pub fn answers(&self, timeout: Duration) -> bool {
+        match self {
+            Target::Here { port } => dashboard_answers(*port, timeout),
+            Target::There(host) => remote_answers(host, timeout),
+        }
+    }
+
+    pub fn window_title(&self) -> String {
+        match self {
+            Target::Here { .. } => "PhoneBotFarm".into(),
+            Target::There(host) => format!("PhoneBotFarm - {}", host.label()),
+        }
+    }
+}
+
+/// Which dashboard the app is looking at, and what it found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    Here(DashboardState),
+    There {
+        host: RemoteHost,
+        up: bool,
+    },
+    /// The file names an address the app can't use.
+    Unusable {
+        reason: String,
+    },
+}
+
+impl Place {
+    pub fn menu_model(&self) -> MenuModel {
+        match self {
+            Place::Here(state) => menu_model(*state),
+            Place::There { host, up } => MenuModel {
+                status: if *up {
+                    format!("Dashboard on {} is running", host.label())
+                } else {
+                    format!("Can't reach the dashboard on {}", host.label())
+                },
+                can_open: *up,
+                // restarting is done on the computer that runs the dashboard
+                can_restart: false,
+                full_screen_enabled: *up,
+                setup_title: "Update PhoneBotFarm on this computer…",
+                icon: if *up { Icon::Running } else { Icon::Down },
+            },
+            Place::Unusable { .. } => MenuModel {
+                // the menu is narrow: the reason is shown in a dialog when the person opens the file
+                status: "Dashboard address can't be used".into(),
+                can_open: false,
+                can_restart: false,
+                full_screen_enabled: false,
+                setup_title: "Update PhoneBotFarm on this computer…",
+                icon: Icon::Down,
+            },
+        }
+    }
+
+    /// Whether there is a dashboard to show right now.
+    pub fn is_up(&self) -> bool {
+        match self {
+            Place::Here(state) => matches!(state, DashboardState::Running { .. }),
+            Place::There { up, .. } => *up,
+            Place::Unusable { .. } => false,
+        }
+    }
+
+    /// Where the window belongs, when the settings say. An open window is left where it is when there is none.
+    pub fn target(&self) -> Option<Target> {
+        match self {
+            Place::Here(state) => Some(Target::Here { port: state.port() }),
+            Place::There { host, .. } => Some(Target::There(host.clone())),
+            Place::Unusable { .. } => None,
+        }
     }
 }
 
@@ -846,5 +1192,496 @@ cd /d \"C:\\ProgramData\\PhoneBotFarm\\state\"\r\n\
         assert!(page.watch(true, secs(8)), "back up: loaded again");
         page.finished(true);
         assert!(!page.watch(true, secs(60)));
+    }
+
+    // ---- the dashboard on another computer ----
+
+    fn remote(text: &str) -> RemoteHost {
+        parse_remote_address(text)
+            .unwrap_or_else(|why| panic!("{text:?} should be fine, but: {why}"))
+    }
+
+    fn refused(text: &str) -> String {
+        match parse_remote_address(text) {
+            Ok(host) => panic!("{text:?} should be refused, but gave {}", host.url()),
+            Err(why) => why,
+        }
+    }
+
+    #[test]
+    fn a_bare_address_is_http_on_the_dashboards_own_port() {
+        assert_eq!(remote("192.168.1.50").url(), "http://192.168.1.50:8080/");
+        assert_eq!(remote("pf-host").url(), "http://pf-host:8080/");
+        assert_eq!(remote("pf-host.local").url(), "http://pf-host.local:8080/");
+    }
+
+    #[test]
+    fn a_port_you_type_is_kept() {
+        assert_eq!(
+            remote("192.168.1.50:9090").url(),
+            "http://192.168.1.50:9090/"
+        );
+        assert_eq!(
+            remote("http://192.168.1.50:9090").url(),
+            "http://192.168.1.50:9090/"
+        );
+        assert_eq!(
+            remote("http://pf-host.local:8080/").url(),
+            "http://pf-host.local:8080/"
+        );
+        assert_eq!(
+            remote("http://192.168.1.50").url(),
+            "http://192.168.1.50/",
+            "a scheme you type means you want what a browser would do: port 80"
+        );
+        assert_eq!(remote("[fd12::1]:8080").url(), "http://[fd12::1]:8080/");
+    }
+
+    #[test]
+    fn a_bare_address_with_port_80_typed_out_stays_on_port_80() {
+        // The parser drops http's own port 80 from the address, so "no port" and "port 80 typed" look the same
+        // unless the typed text is looked at: the first means the dashboard's 8080, the second means 80.
+        for typed in [
+            "192.168.1.50:80",
+            "pf-host:80",
+            "pf-host.local:80",
+            "[fd12::1]:80",
+        ] {
+            assert_eq!(
+                remote(typed).address.port_or_known_default(),
+                Some(80),
+                "{typed} was asked for on port 80"
+            );
+        }
+        assert_eq!(
+            remote("192.168.1.50").address.port_or_known_default(),
+            Some(8080),
+            "no port at all is still the dashboard's own"
+        );
+    }
+
+    #[test]
+    fn https_works_for_any_host() {
+        assert_eq!(
+            remote("https://lab.example.com").url(),
+            "https://lab.example.com/"
+        );
+        assert_eq!(
+            remote("https://lab.example.com:8443/").url(),
+            "https://lab.example.com:8443/"
+        );
+        assert_eq!(remote("https://8.8.8.8").url(), "https://8.8.8.8/");
+    }
+
+    #[test]
+    fn spaces_and_capitals_do_not_matter() {
+        assert_eq!(
+            remote("  HTTP://PF-Host.LOCAL:8080  ").url(),
+            "http://pf-host.local:8080/"
+        );
+    }
+
+    #[test]
+    fn plain_http_is_for_this_network_only() {
+        for fine in [
+            "10.0.0.5",
+            "172.16.0.1",
+            "172.31.255.254",
+            "192.168.0.1",
+            "127.0.0.1",
+            "169.254.1.1",
+            "100.64.0.1",
+            "100.127.255.255",
+            "[::1]",
+            "[fd12::1]",
+            "[fe80::1]",
+            "localhost",
+            "pf-host",
+            "pf-host.local",
+        ] {
+            assert!(
+                parse_remote_address(fine).is_ok(),
+                "{fine} is on this network"
+            );
+        }
+        for public in [
+            "8.8.8.8",
+            "172.32.0.1",
+            "100.128.0.1",
+            "100.63.255.255",
+            "192.169.0.1",
+            "[2001:db8::1]",
+            "lab.example.com",
+            "pf-host.lan",
+            "pf-host.tail1234.ts.net",
+        ] {
+            let why = refused(public);
+            assert!(
+                why.contains("https"),
+                "{public}: the message points to https, got: {why}"
+            );
+            let secure = format!("https://{public}");
+            assert!(parse_remote_address(&secure).is_ok(), "{secure}");
+        }
+    }
+
+    #[test]
+    fn things_that_are_not_a_dashboard_address_are_refused() {
+        for bad in [
+            "",
+            "   ",
+            "http://",
+            "ftp://192.168.1.5",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "mailto:me@example.com",
+            "http://user:pw@192.168.1.5:8080",
+            "http://192.168.1.5:8080/admin",
+            "http://192.168.1.5:8080/?a=1",
+            "http://192.168.1.5:8080/#top",
+            "http://192.168.1.5:99999",
+            "http://192.168.1.5:0",
+            "http://pf host:8080",
+            "192.168.1.5 # the wall box",
+            "http://192.168.1.5:8080 http://192.168.1.6:8080",
+        ] {
+            let why = refused(bad);
+            assert!(!why.is_empty(), "{bad:?} has a reason");
+        }
+    }
+
+    #[test]
+    fn the_window_stays_on_the_computer_it_was_pointed_at() {
+        let host = remote("http://192.168.1.50:8080");
+        let ok = |s: &str| host.allows_navigation(&url::Url::parse(s).unwrap());
+        assert!(ok("http://192.168.1.50:8080/"));
+        assert!(ok("http://192.168.1.50:8080/phones?x=1#top"));
+        assert!(!ok("http://192.168.1.51:8080/"), "another computer");
+        assert!(!ok("http://192.168.1.50:8081/"), "another port");
+        assert!(!ok("https://192.168.1.50:8080/"), "another scheme");
+        assert!(
+            !ok("http://192.168.1.50.evil.test:8080/"),
+            "a look-alike host"
+        );
+        assert!(
+            !ok("http://192.168.1.50:8080@evil.test/"),
+            "an address that is really another host"
+        );
+        assert!(
+            !ok("http://user:pw@192.168.1.50:8080/"),
+            "credentials in the address"
+        );
+        assert!(!ok("file:///etc/passwd"));
+        assert!(!ok("about:blank"));
+        let secure = remote("https://lab.example.com");
+        assert!(secure.allows_navigation(&url::Url::parse("https://lab.example.com/x").unwrap()));
+        assert!(
+            secure.allows_navigation(&url::Url::parse("https://lab.example.com:443/x").unwrap())
+        );
+        assert!(!secure.allows_navigation(&url::Url::parse("http://lab.example.com/x").unwrap()));
+    }
+
+    #[test]
+    fn a_computer_is_named_the_way_a_person_would_say_it() {
+        assert_eq!(remote("192.168.1.50").label(), "192.168.1.50:8080");
+        assert_eq!(remote("pf-host.local:9090").label(), "pf-host.local:9090");
+        assert_eq!(remote("https://lab.example.com").label(), "lab.example.com");
+        assert_eq!(remote("[fd12::1]").label(), "[fd12::1]:8080");
+    }
+
+    // The file the person edits.
+
+    fn setting(text: &str) -> AddressSetting {
+        parse_address_file(text.as_bytes())
+    }
+
+    #[test]
+    fn no_address_means_this_computer() {
+        assert_eq!(setting(""), AddressSetting::ThisComputer);
+        assert_eq!(setting("\n\n  \r\n"), AddressSetting::ThisComputer);
+        assert_eq!(
+            setting("# only a remark\n   # and another\n"),
+            AddressSetting::ThisComputer
+        );
+        assert_eq!(
+            setting(&address_file_template()),
+            AddressSetting::ThisComputer,
+            "the file the app creates changes nothing until an address is typed in it"
+        );
+    }
+
+    #[test]
+    fn one_address_among_the_remarks_is_the_dashboard_computer() {
+        let text = "# which computer\n\n  192.168.1.50:8080  \n# end\n";
+        assert_eq!(
+            setting(text),
+            AddressSetting::Other(remote("192.168.1.50:8080"))
+        );
+    }
+
+    #[test]
+    fn what_notepad_and_textedit_write_is_understood() {
+        let mut with_bom = vec![0xEF, 0xBB, 0xBF];
+        with_bom.extend_from_slice(b"# remark\r\n192.168.1.50\r\n");
+        assert_eq!(
+            parse_address_file(&with_bom),
+            AddressSetting::Other(remote("192.168.1.50"))
+        );
+        let utf16: Vec<u8> = [0xFEFFu16]
+            .into_iter()
+            .chain("# remark\r\npf-host.local\r\n".encode_utf16())
+            .flat_map(|unit| unit.to_le_bytes())
+            .collect();
+        assert_eq!(
+            parse_address_file(&utf16),
+            AddressSetting::Other(remote("pf-host.local"))
+        );
+        let utf16_be: Vec<u8> = [0xFEFFu16]
+            .into_iter()
+            .chain("pf-host.local".encode_utf16())
+            .flat_map(|unit| unit.to_be_bytes())
+            .collect();
+        assert_eq!(
+            parse_address_file(&utf16_be),
+            AddressSetting::Other(remote("pf-host.local"))
+        );
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_says_so_and_never_means_this_computer() {
+        assert!(matches!(
+            parse_address_file(&[0xFF, 0x00, 0xC3, 0x28]),
+            AddressSetting::Invalid { .. }
+        ));
+        assert!(
+            matches!(
+                parse_address_file(&[0xFF, 0xFE, 0x41]),
+                AddressSetting::Invalid { .. }
+            ),
+            "half a UTF-16 unit"
+        );
+    }
+
+    #[test]
+    fn a_bad_address_in_the_file_is_reported_with_what_was_typed() {
+        let AddressSetting::Invalid { entered, reason } =
+            setting("# remark\nhttp://8.8.8.8:8080\n")
+        else {
+            panic!("a public address over plain http is refused");
+        };
+        assert_eq!(entered, "http://8.8.8.8:8080");
+        assert!(reason.contains("https"), "{reason}");
+    }
+
+    #[test]
+    fn two_addresses_are_not_guessed_between() {
+        let AddressSetting::Invalid { reason, .. } = setting("192.168.1.50\n192.168.1.51\n") else {
+            panic!("two addresses");
+        };
+        assert!(
+            reason.contains('#'),
+            "it says how to leave one out: {reason}"
+        );
+    }
+
+    // The dashboard's answer.
+
+    /// A one-shot server that keeps what it was asked.
+    fn serve_and_keep(reply: &'static str) -> (u16, std::sync::mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (sent, kept) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let got = s.read(&mut buf).unwrap_or(0);
+                let _ = sent.send(String::from_utf8_lossy(&buf[..got]).to_string());
+                let _ = s.write_all(reply.as_bytes());
+                thread::sleep(Duration::from_millis(50));
+            }
+        });
+        (port, kept)
+    }
+
+    #[test]
+    fn another_computers_dashboard_that_answers_200_is_running() {
+        let (port, kept) = serve_and_keep("HTTP/1.1 200 OK\r\n\r\n{}");
+        let host = remote(&format!("http://127.0.0.1:{port}"));
+        assert!(remote_answers(&host, Duration::from_secs(2)));
+        let asked = kept.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(
+            asked.starts_with("GET /api/session HTTP/1.0\r\n"),
+            "{asked}"
+        );
+        assert!(
+            asked.contains(&format!("Host: 127.0.0.1:{port}\r\n")),
+            "{asked}"
+        );
+    }
+
+    #[test]
+    fn another_computers_dashboard_that_does_not_answer_is_not_running() {
+        let (port, _kept) = serve_and_keep("HTTP/1.1 500 Internal Server Error\r\n\r\n");
+        assert!(!remote_answers(
+            &remote(&format!("http://127.0.0.1:{port}")),
+            Duration::from_secs(2)
+        ));
+        let closed = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        assert!(!remote_answers(
+            &remote(&format!("http://127.0.0.1:{closed}")),
+            Duration::from_millis(300)
+        ));
+        let started = std::time::Instant::now();
+        assert!(
+            !remote_answers(
+                &remote("http://no-such-computer.local:1"),
+                Duration::from_millis(300)
+            ),
+            "a name that does not exist"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "it gives up in good time"
+        );
+    }
+
+    #[test]
+    fn an_https_dashboard_is_only_checked_for_an_open_port() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(remote_answers(
+            &remote(&format!("https://127.0.0.1:{port}")),
+            Duration::from_secs(2)
+        ));
+        drop(listener);
+        assert!(!remote_answers(
+            &remote(&format!("https://127.0.0.1:{port}")),
+            Duration::from_millis(300)
+        ));
+    }
+
+    // What the tray shows and where the window goes.
+
+    #[test]
+    fn this_computer_is_shown_as_before() {
+        for state in [
+            DashboardState::NotSetUp,
+            DashboardState::Stopped { port: 8080 },
+            DashboardState::Running { port: 9001 },
+        ] {
+            assert_eq!(Place::Here(state).menu_model(), menu_model(state));
+        }
+    }
+
+    #[test]
+    fn another_computers_dashboard_is_named_and_cannot_be_restarted_from_here() {
+        let host = remote("192.168.1.50");
+        let up = Place::There {
+            host: host.clone(),
+            up: true,
+        }
+        .menu_model();
+        assert!(
+            up.status.contains("192.168.1.50:8080") && up.status.contains("running"),
+            "{}",
+            up.status
+        );
+        assert!(up.can_open && up.full_screen_enabled && up.icon == Icon::Running);
+        assert!(
+            !up.can_restart,
+            "restarting is done on the computer that runs it"
+        );
+        let down = Place::There { host, up: false }.menu_model();
+        assert!(
+            down.status.contains("192.168.1.50:8080") && down.status.contains("reach"),
+            "{}",
+            down.status
+        );
+        assert!(
+            !down.can_open
+                && !down.full_screen_enabled
+                && !down.can_restart
+                && down.icon == Icon::Down
+        );
+        assert!(
+            up.setup_title.contains("this computer") && down.setup_title.contains("this computer"),
+            "the setup row says it is about this computer, not the one on the wall"
+        );
+    }
+
+    #[test]
+    fn an_address_that_cannot_be_used_is_shown_in_the_menu_and_opens_nothing() {
+        let place = Place::Unusable {
+            reason: "http://8.8.8.8 needs https".into(),
+        };
+        let model = place.menu_model();
+        assert!(model.status.contains("can't be used"), "{}", model.status);
+        assert!(
+            model.status.len() < 50,
+            "a menu line is short: {}",
+            model.status
+        );
+        assert!(
+            !model.can_open
+                && !model.can_restart
+                && !model.full_screen_enabled
+                && model.icon == Icon::Down
+        );
+        assert!(!place.is_up() && place.target().is_none());
+    }
+
+    #[test]
+    fn the_window_goes_where_the_place_says() {
+        let here = Place::Here(DashboardState::Running { port: 9001 });
+        assert!(here.is_up());
+        assert_eq!(here.target(), Some(Target::Here { port: 9001 }));
+        assert_eq!(
+            Place::Here(DashboardState::NotSetUp).target(),
+            Some(Target::Here { port: DEFAULT_PORT })
+        );
+        assert!(!Place::Here(DashboardState::Stopped { port: 9001 }).is_up());
+        let there = Place::There {
+            host: remote("192.168.1.50:9090"),
+            up: true,
+        };
+        assert!(there.is_up());
+        assert_eq!(
+            there.target(),
+            Some(Target::There(remote("192.168.1.50:9090")))
+        );
+        assert!(!Place::There {
+            host: remote("192.168.1.50"),
+            up: false
+        }
+        .is_up());
+    }
+
+    #[test]
+    fn a_target_has_an_address_a_rule_and_a_title() {
+        let here = Target::Here { port: 8123 };
+        assert_eq!(here.url(), "http://localhost:8123/");
+        assert!(here.allows(&url::Url::parse("http://localhost:8123/x").unwrap()));
+        assert!(!here.allows(&url::Url::parse("http://192.168.1.50:8123/").unwrap()));
+        assert_eq!(here.window_title(), "PhoneBotFarm");
+        let there = Target::There(remote("192.168.1.50"));
+        assert_eq!(there.url(), "http://192.168.1.50:8080/");
+        assert!(there.allows(&url::Url::parse("http://192.168.1.50:8080/x").unwrap()));
+        assert!(!there.allows(&url::Url::parse("http://localhost:8080/").unwrap()));
+        assert_eq!(there.window_title(), "PhoneBotFarm - 192.168.1.50:8080");
+    }
+
+    #[test]
+    fn the_file_the_app_creates_explains_itself() {
+        let text = address_file_template();
+        assert!(text.lines().any(|line| line.starts_with('#')));
+        assert!(text.contains("192.168.1.50:8080"), "an example");
+        assert!(text.contains("https"), "says when https is needed");
+        assert!(!text
+            .lines()
+            .any(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#')));
     }
 }
