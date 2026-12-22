@@ -92,7 +92,7 @@ Then restart (the installer offers). What `--kiosk` sets up:
 | Screen stays on | System-wide GNOME defaults in `/etc/dconf/db/local.d/50-phonebotfarm-kiosk`: no screen blanking, no lock screen, no dimming, no suspend, no pop-up banners |
 | Opens the dashboard | `/usr/local/bin/pf-kiosk` waits for the dashboard to answer, then opens it full screen in Firefox (or Chromium or Chrome if that's what is installed). A startup entry in the lab user's `~/.config/autostart` runs it at login |
 
-It opens `http://localhost:8080/` (your port), not the host's address: the browser only uses its fast video path on `localhost`. A browser window that fills the screen turns the dashboard's full-screen layout on by itself, so there's nothing else to set. From other computers, use `http://HOST-IP:8080` as before.
+It opens the Screen page, `http://localhost:8080/screen` (your port), not the host's address: the browser only uses its fast video path on `localhost`. A browser window that fills the screen turns the dashboard's full-screen layout on by itself, but only on the Screen page, which is why that page is the one it opens. From other computers, use `http://HOST-IP:8080` as before.
 
 Only the Ubuntu installer has it. If the host has no desktop (`/etc/gdm3/custom.conf` is missing), the installer says so and changes nothing; install Ubuntu Desktop and run it again. It's safe to run again.
 

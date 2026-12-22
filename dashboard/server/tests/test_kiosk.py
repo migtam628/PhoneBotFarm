@@ -200,7 +200,7 @@ def test_the_launcher_opens_the_dashboard_full_screen_in_firefox(tmp_path, liste
     bin_dir, log = fake_browsers(tmp_path, "firefox")
     r = run_launcher(write_launcher(tmp_path, port), bin_dir)
     assert r.returncode == 0, r.stderr
-    assert log.read_text().strip() == f"firefox --kiosk http://localhost:{port}/"
+    assert log.read_text().strip() == f"firefox --kiosk http://localhost:{port}/screen"
 
 
 def test_the_launcher_uses_localhost_because_only_that_gets_the_fast_video_path(tmp_path, listening):
@@ -213,7 +213,7 @@ def test_the_launcher_falls_back_to_a_chromium_style_browser(tmp_path, listening
     bin_dir, log = fake_browsers(tmp_path, "chromium")
     r = run_launcher(write_launcher(tmp_path, port), bin_dir)
     assert r.returncode == 0, r.stderr
-    assert log.read_text().strip() == f"chromium --kiosk --noerrdialogs --disable-infobars http://localhost:{port}/"
+    assert log.read_text().strip() == f"chromium --kiosk --noerrdialogs --disable-infobars http://localhost:{port}/screen"
 
 
 def test_the_launcher_says_so_when_there_is_no_browser(tmp_path, listening):
@@ -231,7 +231,7 @@ def test_the_launcher_waits_for_the_dashboard_then_opens_the_browser_anyway(tmp_
     r = run_launcher(write_launcher(tmp_path, port), bin_dir, PF_KIOSK_TRIES="3")
     assert r.returncode == 0
     assert "isn't answering" in r.stderr
-    assert log.read_text().strip() == f"firefox --kiosk http://localhost:{port}/"
+    assert log.read_text().strip() == f"firefox --kiosk http://localhost:{port}/screen"
 
 
 @pytest.mark.skipif(not shutil.which("shellcheck"), reason="shellcheck is not installed here")

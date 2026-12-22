@@ -692,14 +692,15 @@ DEFAULTS
 }
 
 # The program the monitor's login runs: wait for the dashboard (it starts at boot and the login can be quicker), then
-# open it full screen. It's localhost, not the host's name: only localhost counts as a secure page, which the browser's
-# fast video decoder needs. A window that fills the screen turns on the dashboard's full-screen layout by itself.
+# open its Screen page full screen. It's localhost, not the host's name: only localhost counts as a secure page, which
+# the browser's fast video decoder needs. A window that fills the screen turns on the full-screen layout by itself, but
+# only on the Screen page (/screen), so that is the page it opens, not the dashboard's front page.
 kiosk_launcher() {
   sed "s|__PORT__|$1|g" <<'LAUNCHER'
 #!/bin/bash
 # Opens the PhoneBotFarm dashboard full screen on this computer's monitor (written by install.sh --kiosk).
 port=__PORT__
-url="http://localhost:$port/"
+url="http://localhost:$port/screen"
 tries=${PF_KIOSK_TRIES:-90} nap=${PF_KIOSK_NAP:-2}
 until (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; do
   tries=$((tries - 1))
