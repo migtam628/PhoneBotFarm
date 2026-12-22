@@ -391,6 +391,15 @@ fn on_this_network(host: url::Host<&str>) -> bool {
     }
 }
 
+/// Whether a bare address (no scheme) has `:80` written out. The parser drops http's own port 80, so a typed `:80` and
+/// no port at all look the same afterwards; https has a different default (443), so it keeps a typed 80.
+fn typed_port_80(bare: &str) -> bool {
+    url::Url::parse(&format!("https://{bare}"))
+        .ok()
+        .and_then(|address| address.port())
+        == Some(80)
+}
+
 /// What a person typed as the other computer's address. `192.168.1.50` or `pf-host.local` mean http on the
 /// dashboard's own port (8080); an address with `http://` or `https://` in front means what a browser would take it to
 /// mean. Anything but a plain address is refused with a reason a person can act on.
@@ -429,7 +438,7 @@ pub fn parse_remote_address(text: &str) -> Result<RemoteHost, String> {
     if address.port() == Some(0) {
         return Err(format!("\"{typed}\": 0 is not a port."));
     }
-    if !has_scheme && address.port().is_none() {
+    if !has_scheme && address.port().is_none() && !typed_port_80(typed) {
         let _ = address.set_port(Some(DEFAULT_PORT));
     }
     if address.scheme() == "http" && !address.host().is_some_and(on_this_network) {
@@ -1226,6 +1235,29 @@ cd /d \"C:\\ProgramData\\PhoneBotFarm\\state\"\r\n\
             "a scheme you type means you want what a browser would do: port 80"
         );
         assert_eq!(remote("[fd12::1]:8080").url(), "http://[fd12::1]:8080/");
+    }
+
+    #[test]
+    fn a_bare_address_with_port_80_typed_out_stays_on_port_80() {
+        // The parser drops http's own port 80 from the address, so "no port" and "port 80 typed" look the same
+        // unless the typed text is looked at: the first means the dashboard's 8080, the second means 80.
+        for typed in [
+            "192.168.1.50:80",
+            "pf-host:80",
+            "pf-host.local:80",
+            "[fd12::1]:80",
+        ] {
+            assert_eq!(
+                remote(typed).address.port_or_known_default(),
+                Some(80),
+                "{typed} was asked for on port 80"
+            );
+        }
+        assert_eq!(
+            remote("192.168.1.50").address.port_or_known_default(),
+            Some(8080),
+            "no port at all is still the dashboard's own"
+        );
     }
 
     #[test]

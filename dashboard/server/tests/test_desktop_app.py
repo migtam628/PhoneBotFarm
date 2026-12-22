@@ -72,6 +72,15 @@ def test_the_dashboard_window_has_no_powers_over_the_app():
     assert "devtools" not in cargo, "no developer tools in the shipped app"
 
 
+def test_a_window_sent_to_another_computer_starts_its_page_tracking_again():
+    """The old computer's "loaded" must not stand for the new computer's page, or a failed load is never retried."""
+    lib = (TAURI / "src" / "lib.rs").read_text(encoding="utf-8")
+    start = lib.index("fn follow_target(")
+    body = lib[start : lib.index("\n}\n", start)]
+    assert "PageLoad::opened(" in body, "follow_target must start fresh page tracking before it navigates"
+    assert body.index("PageLoad::opened(") < body.index(".navigate("), "tracking restarts before the new page can finish"
+
+
 def test_it_does_not_clash_with_the_swift_menu_bar_app():
     swift = plistlib.loads((REPO / "mac" / "app" / "Info.plist").read_bytes())
     assert CONF["identifier"] != swift["CFBundleIdentifier"]

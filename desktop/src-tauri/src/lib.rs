@@ -185,14 +185,18 @@ fn alert(app: &AppHandle, title: &str, detail: &str) {
 
 /// Moves an open dashboard window to the dashboard's current address when it is somewhere else, for example after
 /// the installer was run again with another port, or the address file was changed. Does nothing when there is no
-/// window or it is already right.
-fn follow_target(app: &AppHandle, target: &pf::Target) {
+/// window or it is already right. `up` is whether the dashboard answers just now.
+///
+/// A window sent somewhere else starts a new page of its own: what the old computer's page said ("loaded") must not
+/// stand for the new one, or a load that fails on the new computer would never be tried again.
+fn follow_target(app: &AppHandle, shared: &Shared, target: &pf::Target, up: bool) {
     let Some(window) = app.get_webview_window("dashboard") else {
         return;
     };
     let right_place = window.url().map(|now| target.allows(&now)).unwrap_or(false);
     if !right_place {
         if let Ok(address) = target.url().parse::<tauri::Url>() {
+            *shared.page.lock().unwrap() = Some(pf::PageLoad::opened(shared.now(), up));
             let _ = window.set_title(&target.window_title());
             let _ = window.navigate(address);
         }
@@ -227,7 +231,7 @@ fn open_dashboard(app: &AppHandle, shared: &Arc<Shared>, target: pf::Target, ful
             if again {
                 load_again(&app, &target);
             } else {
-                follow_target(&app, &target);
+                follow_target(&app, &shared, &target, up);
             }
         });
         let _ = window.show();
@@ -296,7 +300,8 @@ fn open_dashboard(app: &AppHandle, shared: &Arc<Shared>, target: pf::Target, ful
 fn toggle_full_screen(app: &AppHandle, shared: &Arc<Shared>, target: pf::Target) {
     if let Some(window) = app.get_webview_window("dashboard") {
         let on = window.is_fullscreen().unwrap_or(false);
-        follow_target(app, &target);
+        // The menu offers full screen only while the dashboard answers.
+        follow_target(app, shared, &target, true);
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_fullscreen(!on);
@@ -545,7 +550,7 @@ pub fn run() {
                 let target = watcher.target.lock().unwrap().clone();
                 let up = place.is_up();
                 if up {
-                    follow_target(&handle, &target);
+                    follow_target(&handle, &watcher, &target, true);
                 }
                 // An open window whose page never loaded is loaded again while the dashboard answers: when it
                 // comes back after a restart, and every so often after that, a few times.

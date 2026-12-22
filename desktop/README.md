@@ -71,7 +71,7 @@ The app shows this computer's dashboard unless you name another one. Use it when
 
 | You type | The app opens |
 |---|---|
-| `192.168.1.50` | `http://192.168.1.50:8080/`: with nothing in front, http on the dashboard's own port, 8080 |
+| `192.168.1.50` | `http://192.168.1.50:8080/`: with nothing in front and no port, http on the dashboard's own port, 8080 (a port you type, even `:80`, is kept) |
 | `pf-host.local:9090` | `http://pf-host.local:9090/` |
 | `http://192.168.1.50` | `http://192.168.1.50/`: with `http://` typed, a browser's rules (port 80) |
 | `https://pf-host.tail1234.ts.net` | that address (the [Tailscale https address](../README.md#the-dashboard) the installers publish) |
