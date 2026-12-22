@@ -168,8 +168,8 @@ def test_the_real_launcher_signs_in_against_the_real_dashboard(lab, key_file, tm
 
     import uvicorn
 
-    if sys.platform == "win32" or not shutil.which("bash") or not shutil.which("curl"):
-        pytest.skip("needs bash and curl")
+    if sys.platform != "linux" or not shutil.which("bash") or not shutil.which("curl"):
+        pytest.skip("the launcher is the Ubuntu installer's: it runs on Linux, with bash and curl")
     from test_kiosk import fake_browsers, run_launcher, write_launcher
     from app.main import app
 

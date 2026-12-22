@@ -18,7 +18,9 @@ import pytest
 REPO = Path(__file__).resolve().parents[3]
 INSTALLER = (REPO / "install.sh").read_text()
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="runs the shell installer")
+# install.sh is the Ubuntu installer (bash 4+ and GNU tools), so these tests run where it runs. macOS's old bash and BSD
+# tools say nothing about it, and macOS and Windows have their own installers with their own tests.
+pytestmark = pytest.mark.skipif(sys.platform != "linux" or not shutil.which("bash"), reason="runs the Ubuntu installer's shell code")
 
 # GDM's config as Ubuntu 24.04 ships it.
 UBUNTU_GDM = """\
