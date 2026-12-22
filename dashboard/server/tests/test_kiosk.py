@@ -272,9 +272,11 @@ class Host:
         if desktop:
             self.gdm.parent.mkdir(parents=True)
             self.gdm.write_text(UBUNTU_GDM)
-        dconf = self.bin / "dconf"
-        dconf.write_text(f'#!/bin/sh\necho "dconf $*" >> "{self.calls}"\n')
-        dconf.chmod(0o755)
+        # The real step runs these as root through sudo. Here nobody is root, so changing the owner is only recorded.
+        for tool in ("dconf", "chown"):
+            stub = self.bin / tool
+            stub.write_text(f'#!/bin/sh\necho "{tool} $*" >> "{self.calls}"\n')
+            stub.chmod(0o755)
 
     def run(self, *, kiosk: bool = True, dry_run: bool = False, dashboard: bool = True):
         env = {
@@ -308,6 +310,11 @@ def test_the_step_sets_up_the_monitor(tmp_path):
     assert host.launcher.stat().st_mode & stat.S_IXUSR and "port=8090" in host.launcher.read_text()
     assert f"Exec={host.launcher}" in host.entry.read_text()
     assert "apt-get" not in host.calls.read_text(), "dconf was there already"
+    calls = host.calls.read_text().splitlines()
+    me = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
+    assert f"chown root:root {host.gdm}" in calls, "system files belong to root"
+    assert f"chown root:root {host.launcher}" in calls
+    assert f"chown {me}: {host.entry}" in calls, "the startup entry belongs to the lab user, who may edit or remove it"
 
 
 def test_running_the_step_again_keeps_the_first_backup_and_changes_nothing(tmp_path):
