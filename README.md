@@ -61,17 +61,44 @@ It asks for your sudo password once, takes a few minutes, and does guide section
 | Maestro | Java 17 and Maestro 2.13.0 (pinned and checksum-checked) for UI test runs, plus an example flow in `~/pf/flows` (skip with `--no-maestro`) |
 | Dashboard | The PhoneBotFarm control panel at `http://HOST-IP:8080`, behind a password ([details below](#the-dashboard)) |
 | STF device lab | Docker plus DeviceFarmer STF at `http://HOST-IP:7100` (optional, skip with `--no-stf`) |
+| Monitor on this host | Only with `--kiosk`: the host logs in by itself and shows the dashboard full screen on its own monitor ([details below](#a-monitor-on-the-ubuntu-host)) |
 
 You can run it again at any time. It skips steps that are already done, keeps your files and settings (including the dashboard port it already uses, unless you pass `--dashboard-port`), and updates adb to the newest version. Useful options:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/migtam628/PhoneBotFarm/main/install.sh | bash -s -- --help
 #   --no-stf  --no-tailscale  --phones N  --stf-ip IP  --alert-url URL
-#   --no-dashboard  --dashboard-port N  --dashboard-password PW  --no-maestro
+#   --no-dashboard  --dashboard-port N  --dashboard-password PW  --no-maestro  --kiosk
 #   --hostname pf-host  --yes  --reboot  --dry-run (shows the plan, changes nothing)
 ```
 
 **What it can't do for you:** the BIOS power-loss setting (guide 6.1), the on-phone settings in guide 7.1 (battery protection, USB debugging, no screen lock, updates off, "Always allow"), and the router and access point VLAN setup (guide 11).
+
+### A monitor on the Ubuntu host
+
+If the lab computer has its own monitor (a wall screen, say), add `--kiosk` and the host shows the dashboard on it by itself, in the full-screen layout, every time it starts. Nobody has to log in or open anything.
+
+Install **Ubuntu 24.04 Desktop** on the host (not Server), pick the lab user's name during setup, then run the installer with `--kiosk`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/migtam628/PhoneBotFarm/main/install.sh | bash -s -- --kiosk
+```
+
+Then restart (the installer offers). What `--kiosk` sets up:
+
+| What | How |
+|---|---|
+| Logs in by itself | `AutomaticLoginEnable` and `AutomaticLogin` for the lab user in `/etc/gdm3/custom.conf`. Your original file is kept next to it as `custom.conf.phonebotfarm-orig` |
+| Screen stays on | System-wide GNOME defaults in `/etc/dconf/db/local.d/50-phonebotfarm-kiosk`: no screen blanking, no lock screen, no dimming, no suspend, no pop-up banners |
+| Opens the dashboard | `/usr/local/bin/pf-kiosk` waits for the dashboard to answer, then opens it full screen in Firefox (or Chromium or Chrome if that's what is installed). A startup entry in the lab user's `~/.config/autostart` runs it at login |
+
+It opens `http://localhost:8080/` (your port), not the host's address: the browser only uses its fast video path on `localhost`. A browser window that fills the screen turns the dashboard's full-screen layout on by itself, so there's nothing else to set. From other computers, use `http://HOST-IP:8080` as before.
+
+Only the Ubuntu installer has it. If the host has no desktop (`/etc/gdm3/custom.conf` is missing), the installer says so and changes nothing; install Ubuntu Desktop and run it again. It's safe to run again.
+
+**Undo it:** delete `~/.config/autostart/phonebotfarm-kiosk.desktop`, `/usr/local/bin/pf-kiosk` and `/etc/dconf/db/local.d/50-phonebotfarm-kiosk`, run `sudo dconf update`, and copy `/etc/gdm3/custom.conf.phonebotfarm-orig` back over `/etc/gdm3/custom.conf`.
+
+**The BIOS setting still matters.** For the monitor to come back after a power cut, set "power on after AC loss" in the BIOS (guide 6.1). The installer can't do that.
 
 ### macOS host
 
